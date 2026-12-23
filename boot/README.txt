@@ -7,8 +7,8 @@ V97i DSU 临时启动包（小米 15 / dada / SM8750，iOS 26.6.2 23G90）
 文件清单
 --------
   dada92-usb.img               临时 EFI/xnuloader 引导器（2,236,416 字节）
-  dada97i-dsu-nopersona.bin    默认启动包：已修复 var.skel 截断并禁用 usermanagerd
-                               的 persona 崩溃循环（98,985,880 字节）
+  dada97i-dsu-varfix.bin       默认启动包：已修复 var.skel 截断导致的启动卡死
+                               （98,985,880 字节，cmdline 与原始包一致）
   dada97i-dsu.bin              交接包原始 DSU 启动包（备用，98,985,880 字节）
   SHA256SUMS.txt               上述镜像的 SHA-256 校验基准
   boot.sh                      macOS / Linux 一键启动脚本
@@ -29,7 +29,12 @@ V97i DSU 临时启动包（小米 15 / dada / SM8750，iOS 26.6.2 23G90）
   adb reboot bootloader
   fastboot boot dada92-usb.img
   fastboot oem dsu          # 只读确认 system_gsi 存在
-  fastboot stage dada97i-dsu-nopersona.bin
+  fastboot stage dada97i-dsu-varfix.bin
+  fastboot oem run
+
+若 xnuloader 里已有旧内核在跑，需先结束旧会话再重新加载：
+  fastboot oem stop         # 等 1~2 秒
+  fastboot stage dada97i-dsu-varfix.bin
   fastboot oem run
 
 取回运行日志：
@@ -39,50 +44,61 @@ V97i DSU 临时启动包（小米 15 / dada / SM8750，iOS 26.6.2 23G90）
 回到 Android：
   fastboot reboot   （或长按电源键重启）
 
-关于默认启动包的改动
---------------------
-本移植版不实现 personas（kpersona_find_by_type() 返回 ESRCH，见
-source/xiaomi15-dada-ios26/base-dada/base/xnu/redwood.patch）。iOS 26 的
-com.apple.mobile.usermanagerd 因此每 10 秒 SIGABRT「Daemon failed to load
-persona manifest」。nopersona 改动仅离线修改 XNUP 的 cmdline（ramdisk 的 var.skel 修复另见下节）：在内核
-exec_deny 列表中加入 usermanagerd（并移除 128 字节上限下溢出的
-AssetCacheLocatorService），使该 daemon 在 exec 前被 EPERM 拒绝，消除
-SIGABRT 循环。未修改内核二进制。
-
-实机对比（同 DSU 槽，约 1 分钟日志）：
-  Daemon failed to load persona manifest:  18 -> 0
-  hakios: posix_spawn 错误:                46 -> 22
-  <Error>:                                532 -> 459
-  PANIC:                                    0 -> 0
-
-残余的 kpersona_find_by_type() failed / Unable to find persona 报错源于内核
-设计取舍，需重编译内核才能从根上消除；当前环境无 XNU 源码与 arm64e 工具链。
-如需对照，可手动 stage 原始 dada97i-dsu.bin。
-
 关于「加载很慢 / 卡在启动界面」的修复（var.skel）
-----------------------------------------------
-init 把 /etc/var.skel（模板 + build.sh 追加的条目，共 20,175 字节）读入
-16384 字节的静态缓冲，超过 16383 字节的尾部被静默丢弃，正好把
-ByHost/com.apple.migration.plist 一行劈成两半并截断后面 39 行。结果：
+------------------------------------------------
+init 把 /etc/var.skel（iOS 26 模板 + build.sh 追加条目，共 20,175 字节）
+读入 16384 字节的静态缓冲，超出 16383 字节的尾部被静默丢弃，正好把
+ByHost/com.apple.migration.plist 一行劈成两半并截断其后 39 行。结果：
   - 迁移标记 com.apple.migration.plist / com.apple.DataMigration.plist 未写入
-  - iOS 26 的 purplebuddy（SetupDone）、.GlobalPreferences.plist、
-    springboard.plist、/private/var/mobile/tmp、keybags/persona.kb、
-    zoneinfo 符号链接等 39 项全部缺失
+  - com.apple.purplebuddy.plist（SetupDone）、.GlobalPreferences.plist、
+    com.apple.springboard.plist、/private/var/mobile/tmp、keybags/persona.kb、
+    zoneinfo 符号链接等全部缺失
   - 日志出现 "init: ... does not fit in 16383 bytes" 与
     "[FAIL] create the directories of the data volume"
-  - SpringBoard 线程卡在 FBSystemShellInitialize，backboardd 线程卡在
-    DMPerformMigration，PosterBoard 一直未被拉起，桌面长时间不出现
-本版镜像离线裁剪了 /etc/var.skel：删去 /private/var/MobileAsset/
-PreinstalledAssetsV2/InstallWithOs 下 56 行空资产目录条目（约 10 KB，
-运行时按需创建无害），使文件降至 9,765 字节，全部关键条目完整保留。
+  - SpringBoard 主线程卡在 FBSystemShellInitialize、backboardd 卡在
+    DMPerformMigration，PosterBoard 不被拉起，桌面长时间不出现；
+    /private/var/keybags/persona.kb 缺失还使 usermanagerd 每 10 秒
+    SIGABRT「Daemon failed to load persona manifest」
+
+本版镜像离线修复了 /etc/var.skel：
+  1. 删去 /private/var/MobileAsset/PreinstalledAssetsV2/InstallWithOs 下
+     56 行空资产目录条目（约 10 KB，运行时按需创建无害）；
+  2. 补上 markers 所需的 /private/var/db/diagnostics/timesync 与
+     /private/var/db/uuidtext 目录，使数据卷检查真正通过；
+  3. 按「父目录先于子目录/文件」重排条目（原模板中
+     /private/var/containers/Shared/SystemGroup 排在 /private/var/containers
+     之前，会导致中途 mkdir ENOENT 并中断后续所有条目）。
+最终 var.skel 为 9,847 字节：146 个目录 + 20 个文件 + 符号链接，全部关键条目
+完整保留；启动日志显示 "146 directories, 20 files" 与
+"[ ok ] create the directories of the data volume"。
 内核、cmdline 未改动；RAM 盘用仓库自带 mkapfs.py 原样重建（同为
-19,514 块 × 4096 字节，卷名与权限不变）。源码
-current/userland/v49/init.c 的 skeleton 缓冲同时由 16384 扩为 65536，
+19,514 块 × 4096 字节，卷名 com.apple.fairplayd.H2 与权限不变）。
+源码 current/userland/v49/init.c 的 skeleton 缓冲同时由 16384 扩为 65536，
 供以后重编 init 时根治；本镜像里仍是原 init 二进制，仅改数据。
 
-该修复尚未上机复测（device_tested=false）：脚本与哈希已更新，直接重新执行
-boot.sh / boot.bat 即可；抓日志复查 init 段不再出现 does not fit，且
-SpringBoard 能进入桌面。
+关于撤销 usermanagerd 禁用
+--------------------------
+上一版 nopersona 包在内核 cmdline 的 exec_deny 里加入 usermanagerd，以压制
+persona manifest 崩溃循环。var.skel 修复后 /private/var/keybags/persona.kb
+恢复，usermanagerd 能正常启动，不再出现该崩溃；此时若继续 exec_deny
+usermanagerd，SpringBoard 主线程会卡在 UMUserSessionDataMigrationSetup 的同步
+XPC 上。因此默认包恢复为原始 cmdline（不再禁用 usermanagerd），
+文件名改为 dada97i-dsu-varfix.bin，原始 dada97i-dsu.bin 保留作对照。
+
+验证状态
+--------
+  - 2026-12-23 已上机实测（设备 c76356a0，xnuloader USB 启动）：
+    var.skel 检查通过；datamigrator 正常运行 18.8 秒后退出；PosterBoard 被
+    spawn 并生成海报；SpringBoard 主线程进入 CoreAnimation/UIKit 更新循环并
+    创建多块 IOSurface，AXSpringBoardServer 可被 AccessibilityUI 查到
+    （查找失败从 93 次降至 1 次）。修复前同一阶段卡在
+    FBSystemShellInitialize / DMPerformMigration，PosterBoard 从未 spawn。
+  - 尚未完成完整桌面稳定性复测（图标/壁纸/控制中心等长期观察），
+    不把完整度标为已验证。
+
+残余的 kpersona_find_by_type() failed / Unable to find persona 报错源于内核
+设计取舍（无 persona，需重编译内核才能根治）。exec_deny 仍含
+spaceattributiond 等，launchd 会每 10 秒重试一次（噪声，不阻塞桌面）。
 
 注意
 ----

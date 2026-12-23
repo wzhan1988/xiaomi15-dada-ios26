@@ -6,11 +6,11 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOADER="$HERE/dada92-usb.img"
-PAYLOAD="$HERE/dada97i-dsu-nopersona.bin"
+PAYLOAD="$HERE/dada97i-dsu-varfix.bin"
 SUMS="$HERE/SHA256SUMS.txt"
 
 expect_loader=5993bb645712f9aa42b2f0bd4f319125a8d050f6a448e1932c9dd7d0cd89b656
-expect_payload=59d96f6c70209e409d1082d9a21b49cfa65098983867b6811d8b5a2604132acf
+expect_payload=8e17fb183b83f8474398dae1957e0084252ca3b85d13d971a8da8f1ad759ea76
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '\n错误：%s\n' "$*" >&2; exit 1; }
@@ -32,9 +32,9 @@ say "校验镜像 SHA-256"
 got_loader=$(sha256_of "$LOADER")
 got_payload=$(sha256_of "$PAYLOAD")
 [ "$got_loader" = "$expect_loader" ] || die "dada92-usb.img 校验失败：$got_loader"
-[ "$got_payload" = "$expect_payload" ] || die "dada97i-dsu-nopersona.bin 校验失败：$got_payload"
+[ "$got_payload" = "$expect_payload" ] || die "dada97i-dsu-varfix.bin 校验失败：$got_payload"
 echo "dada92-usb.img  OK ($got_loader)"
-echo "dada97i-dsu-nopersona.bin OK ($got_payload)"
+echo "dada97i-dsu-varfix.bin OK ($got_payload)"
 
 wait_fastboot() {
   local want="$1" secs="$2" out i=0
@@ -79,7 +79,7 @@ fastboot get_staged "$HERE/.dsu-check.log" >/dev/null
 cat "$HERE/.dsu-check.log" 2>/dev/null || true
 rm -f "$HERE/.dsu-check.log"
 
-say "载入 dada97i-dsu-nopersona.bin 并启动 iOS"
+say "载入 dada97i-dsu-varfix.bin 并启动 iOS"
 fastboot stage "$PAYLOAD"
 fastboot oem run
 
