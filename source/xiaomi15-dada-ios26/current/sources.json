@@ -7,7 +7,7 @@
   "bsd/dev/hakios_bb_efs.c": "64fdf29053fbf7a72588b80353850e22be5fb9b4a96259c14256d9d9f909b6f7",
   "bsd/dev/hakios_bb_qmux.c": "b009a239146232e915bd076451686198b2befa4b8ac3e3f4c338b205d39e264d",
   "bsd/dev/hakios_cputop.c": "9a4c935b9d432f3fc92d6a237aaf578692f9b7b02762c7835d1443ae0af4875b",
-  "bsd/dev/hakios_dada_cpu.c": "90cff5e4d1788154047d2ecc7be47b1fdd7e673173e3eab8b1762c7b8d1aa0ea",
+  "bsd/dev/hakios_dada_cpu.c": "2de0d3dcfa5d4c09b28a9ac9d7991290af6351d87583658add31f93f106f19cc",
   "bsd/dev/hakios_dada_dpu.c": "0d85035640e1ad6d1a19f9d24a7ffbce73e2fae740b4ab2601085b65b0026329",
   "bsd/dev/hakios_dada_gauge.c": "51124352d07eb8714faea9349482ae447a6cf8e7385a5ecca18987ca91db49d8",
   "bsd/dev/hakios_dada_gpu.c": "bef6c2afe1fa70057b88a85f798d60b3414855db3435546a2623a40dff538f1f",
