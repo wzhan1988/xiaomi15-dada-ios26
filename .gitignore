@@ -10,3 +10,4 @@ dsu-kit/*.apfs
 dsu-kit/*.img
 dsu-kit/*.gz
 dsu-kit/*.gz.part*
+dsu-kit/*.zip
