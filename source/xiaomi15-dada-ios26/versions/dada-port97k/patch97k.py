@@ -117,8 +117,7 @@ def build_stub():
     emit('mov x20, x1')
     adrp_add(8, GBB_SLOT_VA)
     emit('ldr x8, [x8]')                 # caller already verified g_bb != NULL
-    emit('movz x9, #0xc4d4')
-    emit('movk x9, #0x4, lsl #16')       # 0x4c4d4 = offsetof(qmux)
+    emit('mov x9, #16')                  # qmux follows lock(8) + complete_call(8)
     emit('add x21, x8, x9')
     emit('add x22, x21, #0x1000')
     adrp_add(0, None)
