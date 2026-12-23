@@ -79,6 +79,30 @@ QMI/WDA 侧的消息应答是通的，`D96i net reg=1 cs=1 ps=1 rat=8` 说明注
 
 `cellular_data_verified` 仍为 **false**：未建立用户数据会话、短信、语音，均未验证。
 
+## 补充分析：为什么 CommCenter 停在 APN 之前
+
+对 `versions/dada-port97i/hakios_bb_qmux.c` 与用户态注入源码的核对，把范围缩小到「iOS 认为自己未被激活」：
+
+- QMI 桥里 `0x00C8`（attach APN 配置）永远本地回 OK，不向 MPSS 写 APN；`0x00CD`
+  （DeleteAllProfiles）回 NOT_SUPPORTED，让 iOS 26.6.2 的 QMIProfileManager 走内置回退；
+  `0x00C7`（ResetAndModifyProfileSettings）被映射到 `0x0028`。本轮 `wds_00c7_translated=0`，
+  说明 CommCenter **还没走到配置 profile/APN 这一步**，不是桥把这些消息答错了。
+- `D97h policy ... attach=2` 与 V97j 报告里记录的两次 `0x00C8` 相符，但 APN 表里没有内容；
+  `channels=0`、`ifaces=3b` 说明 QMI 客户端数据通道和 `pdp_ip` 接口都未打开。
+- 用户态日志 `logs/run-v97k6-diag/live1.log:2170`：
+  `redwood26: -[SBLockdownManager isActivated]: not found`、
+  `SpringBoard: activation NOT replaced, setup assistant refused`。
+  即 `userland/src/inject26.c:914` 的 `swizzle("SBLockdownManager","isActivated",...)`
+  在 23G90 上没找到该 selector，强制返回 YES 的补丁**没生效**。
+- `userland/userland/mkjobs.py` 的记录：`mobileactivationd` 起来后只能回答
+  `Code=-8 "Device is not activated: Unactivated"`（激活链需要本机没有的 Secure Enclave），
+  App Store 的 bag 也拿不到；`com.apple.kvsd` 是 `syncdefaultsd`，被 DENY 是因为它在
+  `uncontainerizedSyncedPreferencesDirectoryURL` 为 nil 时必崩，与蜂窝链路无直接关系。
+
+因此下一步的最优先项不是继续改 QMI 桥，而是**在用户态把激活判定补齐**：定位 23G90 上
+SpringBoard/CommCenter 实际使用的激活查询入口（新 selector 或 MobileActivation XPC），
+让它返回已激活，再看 CommCenter 是否会发 `0x00C7`/`0x0020` 并带出 carrier bundle/APN。
+
 ## 设备与操作注意
 
 - 同一电源周期内二次启动会被 `mpss_m1: ABORT: SMP2P item 435 already exists` 拦下；
@@ -90,8 +114,9 @@ QMI/WDA 侧的消息应答是通的，`D96i net reg=1 cs=1 ps=1 rat=8` 说明注
 
 ## 下一步
 
-1. 在 Linux 构建环境（`docs/XNU-LINUX-BUILD.md`）已打通的前提下，把 WDS/QMI 诊断直接编进内核：
+1. 用户态激活判定：修 `inject26.c` 的 `isActivated` swizzle（23G90 上 selector 已变），
+   或给 `mobileactivationd` 提供等价的已激活应答，观察 CommCenter 是否进入 APN/profile 配置；
+2. 并行用已打通的源码构建环境把 WDS/QMI 诊断编进内核：
    打印 `0x0021/0x0022/0x0028/0x00C7` 命中与拒绝、UIM 读卡计数、IPA/GSI 数据面与 `pdp_ip` 接口状态；
-2. 查 CommCenter 为何不发 `0x0020`：carrier bundle/APN 设置、`mobileactivationd` 激活检查、
-   `com.apple.kvsd` 缺失、`net_test show/store` 的接口列表、IPA `BindMuxDataPort` 与 `channels=0`；
-3. 是项 1/2 的结论决定是否需要在内核侧主动构造 APN/数据上下文，或补齐用户态缺失的守护进程。
+3. 核对 carrier bundle/APN 设置、`net_test show/store` 的接口列表、IPA `BindMuxDataPort`
+   与 `channels=0`；`com.apple.kvsd` 已排除为直接原因。
