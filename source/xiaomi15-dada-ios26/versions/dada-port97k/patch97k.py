@@ -17,11 +17,15 @@ Two independent changes, no kernel rebuild required:
    V97j activation slot (0xfffffff007ba7028..0xfffffff007ba7120, 248 bytes).
    The stub prints two extra lines through the modem say():
 
-     D97x <act_reg>/<act_ch>/<act_cid> <iccid_mask>/<imsi_mask>,<b00c_ind>,<b001>
-     D97y <wds20_ok>/<wds20_err>,<wds2d_ok>/<wds2d_err>,<wdsa2_ok>/<wdsa2_err>,<xlat>
+     X<act_reg>/<act_ch>/<act_cid> <iccid_mask>/<imsi_mask>,<b00c_ind>,<b001>
+     Y<wds20_ok>/<wds20_err>,<wds2d_ok>/<wds2d_err>,<wdsa2_ok>/<wdsa2_err>,<xlat>
 
    then tail-calls the original bb_format_stats() so D96j local is unchanged.
    This exposes BSP 0xB00C activation registration without a rebuild.
+
+   Darwin arm64 note: variadic arguments are passed on the stack (the caller
+   stores them at its own sp), so each say() call spills x1..x7 into the
+   8-byte vararg slots at [sp, #0..#0x30] before the call.
 
 Usage: python3 patch97k.py [--no-diag] [output-kernel]
 Output defaults to build/radio97k-kernel.bin next to this script.
@@ -57,28 +61,33 @@ STUB_CAP = SLOT_END_VA - STUB_VA         # 248 bytes
 SAY_VA = 0xfffffff007bc054c              # static say() used by hakios_nx789j_modem.c
 BBFMT_VA = 0xfffffff007b9c4ac            # bb_format_stats(char *, size_t)
 GBB_SLOT_VA = 0xfffffff00814ce38         # g_bb pointer slot (anonymous namespace)
+QMUX_IN_RUNTIME = 16                     # lock(8) + complete_call(8) precede qmux
 
-FMT1 = b'D97x %u/%u/%u %u/%u,%u,%u\n\0'
-FMT2 = b'D97y %u/%u,%u/%u,%u/%u,%u\n\0'
+FMT1 = b'X%u/%u/%u %u/%u,%u,%u\n\0'      # 23 bytes
+FMT2 = b'Y%u/%u,%u/%u,%u/%u,%u\n\0'      # 23 bytes
 
-# x22 = q + 0x1000, so field offsets below are (offsetof(field) - 0x1000)
+# x22 = runtime + 0x1000, so field offsets are (offsetof(qmux field) + 16 - 0x1000)
+def qoff(field_offset):
+    return field_offset + QMUX_IN_RUNTIME - 0x1000
+
+
 FIELDS1 = [
-    ('act_registered', 5013 - 4096, 'b'),
-    ('act_channel', 5014 - 4096, 'b'),
-    ('act_cid', 5015 - 4096, 'b'),
-    ('iccid_valid_mask', 5016 - 4096, 'b'),
-    ('imsi_valid_mask', 5017 - 4096, 'b'),
-    ('bsp_b00c_ind', 5324 - 4096, 'w'),
-    ('bsp_b001', 5320 - 4096, 'w'),
+    ('act_registered', qoff(5013), 'b'),
+    ('act_channel', qoff(5014), 'b'),
+    ('act_cid', qoff(5015), 'b'),
+    ('iccid_valid_mask', qoff(5016), 'b'),
+    ('imsi_valid_mask', qoff(5017), 'b'),
+    ('bsp_b00c_ind', qoff(5324), 'w'),
+    ('bsp_b001', qoff(5320), 'w'),
 ]
 FIELDS2 = [
-    ('wds_0020_ok', 5352 - 4096, 'w'),
-    ('wds_0020_err', 5356 - 4096, 'w'),
-    ('wds_002d_ok', 5360 - 4096, 'w'),
-    ('wds_002d_err', 5364 - 4096, 'w'),
-    ('wds_00a2_ok', 5344 - 4096, 'w'),
-    ('wds_00a2_err', 5348 - 4096, 'w'),
-    ('wds_00c7_translated', 5148 - 4096, 'w'),
+    ('wds_0020_ok', qoff(5352), 'w'),
+    ('wds_0020_err', qoff(5356), 'w'),
+    ('wds_002d_ok', qoff(5360), 'w'),
+    ('wds_002d_err', qoff(5364), 'w'),
+    ('wds_00a2_ok', qoff(5344), 'w'),
+    ('wds_00a2_err', qoff(5348), 'w'),
+    ('wds_00c7_translated', qoff(5148), 'w'),
 ]
 
 
@@ -108,42 +117,47 @@ def build_stub():
         if target is None:
             fmt_calls.append(len(insns) - 1)
 
-    emit('stp x29, x30, [sp, #-0x30]!')
-    emit('str x19, [sp, #0x10]')
-    emit('str x20, [sp, #0x18]')
-    emit('str x21, [sp, #0x20]')
-    emit('str x22, [sp, #0x28]')
-    emit('mov x19, x0')
-    emit('mov x20, x1')
+    # Frame: [sp,#0..0x30] variadic slots for say(), #0x38 x0, #0x40 x1,
+    # #0x48 x22, #0x50 x30.
+    emit('sub sp, sp, #0x60')
+    emit('str x30, [sp, #0x50]')
+    emit('str x0, [sp, #0x38]')
+    emit('str x1, [sp, #0x40]')
+    emit('str x22, [sp, #0x48]')
     adrp_add(8, GBB_SLOT_VA)
     emit('ldr x8, [x8]')                 # caller already verified g_bb != NULL
-    emit('mov x9, #16')                  # qmux follows lock(8) + complete_call(8)
-    emit('add x21, x8, x9')
-    emit('add x22, x21, #0x1000')
+    emit('add x22, x8, #0x1000')         # runtime + 0x1000 (q+0xff0)
     adrp_add(0, None)
     for n, (_name, o, kind) in enumerate(FIELDS1, start=1):
-        assert 0 <= o < 4096
+        assert 0 <= o < 4096, o
         if kind == 'b':
             emit('ldrb w%d, [x22, #%d]' % (n, o))
         else:
             emit('ldr w%d, [x22, #%d]' % (n, o))
+    # Darwin arm64: spill the 7 variadic args into the caller stack slots.
+    emit('stp x1, x2, [sp, #0]')
+    emit('stp x3, x4, [sp, #0x10]')
+    emit('stp x5, x6, [sp, #0x20]')
+    emit('str x7, [sp, #0x30]')
     adrp_add(16, SAY_VA)
     emit('blr x16')
     adrp_add(0, None)
     for n, (_name, o, _kind) in enumerate(FIELDS2, start=1):
-        assert 0 <= o < 4096
+        assert 0 <= o < 4096, o
         emit('ldr w%d, [x22, #%d]' % (n, o))
+    emit('stp x1, x2, [sp, #0]')
+    emit('stp x3, x4, [sp, #0x10]')
+    emit('stp x5, x6, [sp, #0x20]')
+    emit('str x7, [sp, #0x30]')
     adrp_add(16, SAY_VA)
     emit('blr x16')
-    emit('mov x0, x19')
-    emit('mov x1, x20')
-    emit('ldr x19, [sp, #0x10]')
-    emit('ldr x20, [sp, #0x18]')
-    emit('ldr x21, [sp, #0x20]')
-    emit('ldr x22, [sp, #0x28]')
-    emit('ldp x29, x30, [sp], #0x30')
+    emit('ldr x30, [sp, #0x50]')
+    emit('ldr x0, [sp, #0x38]')
+    emit('ldr x1, [sp, #0x40]')
+    emit('ldr x22, [sp, #0x48]')
+    emit('add sp, sp, #0x60')
     adrp_add(16, BBFMT_VA)
-    emit('br x16')                      # tail call back into the original callee
+    emit('br x16')                       # tail call back into the original callee
 
     asm = ['.text', '.globl _diag97k', '_diag97k:']
     idx = 0
