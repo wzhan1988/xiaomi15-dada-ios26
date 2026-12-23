@@ -7,8 +7,9 @@ V97i DSU 临时启动包（小米 15 / dada / SM8750，iOS 26.6.2 23G90）
 文件清单
 --------
   dada92-usb.img               临时 EFI/xnuloader 引导器（2,236,416 字节）
-  dada97i-dsu-varfix.bin       默认启动包：已修复 var.skel 截断导致的启动卡死
-                               （98,985,880 字节，cmdline 与原始包一致）
+  dada97i-dsu-varfix.bin       默认启动包：修复 var.skel 截断，并在 cmdline 追加
+                               dadagpu_preempt=0 避开 GPU 双 ring 抢占死锁
+                               （98,985,896 字节，2026-12-23 实测可进桌面）
   dada97i-dsu.bin              交接包原始 DSU 启动包（备用，98,985,880 字节）
   SHA256SUMS.txt               上述镜像的 SHA-256 校验基准
   boot.sh                      macOS / Linux 一键启动脚本
@@ -71,8 +72,10 @@ ByHost/com.apple.migration.plist 一行劈成两半并截断其后 39 行。结�
 最终 var.skel 为 9,847 字节：146 个目录 + 20 个文件 + 符号链接，全部关键条目
 完整保留；启动日志显示 "146 directories, 20 files" 与
 "[ ok ] create the directories of the data volume"。
-内核、cmdline 未改动；RAM 盘用仓库自带 mkapfs.py 原样重建（同为
-19,514 块 × 4096 字节，卷名 com.apple.fairplayd.H2 与权限不变）。
+内核、cmdline 未改动（仅 var.skel 修复版如此）；RAM 盘用仓库自带
+mkapfs.py 原样重建（同为 19,514 块 × 4096 字节，卷名
+com.apple.fairplayd.H2 与权限不变）。当前默认包在此之上又给 cmdline
+追加了 dadagpu_preempt=0，详见下节。
 源码 current/userland/v49/init.c 的 skeleton 缓冲同时由 16384 扩为 65536，
 供以后重编 init 时根治；本镜像里仍是原 init 二进制，仅改数据。
 
@@ -82,19 +85,45 @@ ByHost/com.apple.migration.plist 一行劈成两半并截断其后 39 行。结�
 persona manifest 崩溃循环。var.skel 修复后 /private/var/keybags/persona.kb
 恢复，usermanagerd 能正常启动，不再出现该崩溃；此时若继续 exec_deny
 usermanagerd，SpringBoard 主线程会卡在 UMUserSessionDataMigrationSetup 的同步
-XPC 上。因此默认包恢复为原始 cmdline（不再禁用 usermanagerd），
-文件名改为 dada97i-dsu-varfix.bin，原始 dada97i-dsu.bin 保留作对照。
+XPC 上。因此恢复原始 cmdline（不再禁用 usermanagerd），文件名改为
+dada97i-dsu-varfix.bin，原始 dada97i-dsu.bin 保留作对照。之后为越过
+GPU 抢占死锁，又给该包 cmdline 追加了 dadagpu_preempt=0。
+
+关于 dadagpu_preempt=0（GPU 双 ring 抢占死锁）
+--------------------------------------------
+只修 var.skel、不改 cmdline 时，SpringBoard 能进入 CoreAnimation 更新循环，
+但随后 GPU 驱动会卡死：
+  dgpu: gpu: no answer: submission ... is the last, done ...
+  dgpu: gpu: PREEMPTION FAULTED: the switch from ring 1 to ring 0 is not over
+       after 10 s ... no more switches / preemption timed out
+之后 MiniIOMobileFramebuffer 以 "the GPU is not done with surface ... after
+500 ms; keeping previous frame" 停在最后一帧，屏幕冻结在苹果标志/进度条。
+在 cmdline 追加 dadagpu_preempt=0 回退为单 ring 提交后（驱动源码
+versions/dada-port97b/rm-hakios_dada_gpu.c 记载的开关，作者早期
+native-mesh-single-ring 变体也使用），实测该故障完全消失并进入桌面：
+  - 全程 0 次 PREEMPTION FAULTED / preemption timed out / the GPU is not done
+  - 启动期帧率 55~58 fps，静止桌面 3 fps，触摸操作时 25 fps
+  - PosterBoard 正常 spawn，DADA_APPS 注册 21 个应用容器
+  - +90 s 采样 SpringBoard t0 在 QuartzCore 渲染，+150 s 主线程与
+    backboardd t0 均已回到 mach_msg 空闲循环
 
 验证状态
 --------
-  - 2026-12-23 已上机实测（设备 c76356a0，xnuloader USB 启动）：
-    var.skel 检查通过；datamigrator 正常运行 18.8 秒后退出；PosterBoard 被
-    spawn 并生成海报；SpringBoard 主线程进入 CoreAnimation/UIKit 更新循环并
-    创建多块 IOSurface，AXSpringBoardServer 可被 AccessibilityUI 查到
-    （查找失败从 93 次降至 1 次）。修复前同一阶段卡在
-    FBSystemShellInitialize / DMPerformMigration，PosterBoard 从未 spawn。
-  - 尚未完成完整桌面稳定性复测（图标/壁纸/控制中心等长期观察），
-    不把完整度标为已验证。
+  - 2026-12-23 从 Android 重新按官方流程启动（adb reboot bootloader →
+    fastboot boot dada92-usb.img → oem dsu 确认 system_gsi 21,474,836,480 B
+    → stage → oem run），使用本包 dada97i-dsu-varfix.bin 实测进入主屏幕：
+    桌面出现、触摸/滑动有响应、可打开应用。本次日志中 var.skel 检查通过
+    （146 dirs / 20 files），无 GPU 抢占死锁，无上次卡在
+    FBSystemShellInitialize / DMPerformMigration 的现象。
+  - 尚未解决（与作者 V97i 记录一致，不标为完整度已验证）：
+    * 主屏幕没有壁纸：PosterBoard 仅有 LockScreen 1 张与 Ambient 7 张
+      海报，PRPosterRoleBackdrop 为 0 张（PBFPosterExtensionDataStore
+      错误 -2203）；+[SBSUIWallpaperService restoreDefaultWallpaper] 已在
+      +40 s 调用但仍未生成主屏壁纸。当前 cmdline 没有作者 daily 版的
+      ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin var_fs=hfs
+      （/private/var 持久化，跨启动保留布局/壁纸数据），待进一步验证。
+    * 偶发闪屏（README.md 已列为 V97i 显示项待确认限制）。
+    * 蜂窝基带约第 54 秒复位；高负载图标消失、控制中心卡顿。
 
 残余的 kpersona_find_by_type() failed / Unable to find persona 报错源于内核
 设计取舍（无 persona，需重编译内核才能根治）。exec_deny 仍含
@@ -105,5 +134,6 @@ spaceattributiond 等，launchd 会每 10 秒重试一次（噪声，不阻塞�
   - 不要把 dada97i-daily.bin 与本包混用：daily 是独立分区模式，
     本包从 DSU 系统卷读取。
   - 这是开发版 V97i：蜂窝基带 iOS 桥接尚未通过（约第 54 秒复位），
-    高负载下图标偶发消失、控制中心卡顿等问题仍存在。
+    高负载下图标偶发消失、偶发闪屏、控制中心卡顿；主屏幕壁纸目前
+    不显示（原因见上「验证状态」）。
   - 详细打包与刷入原理见仓库根 AGENTS.md 与 source/xiaomi15-dada-ios26/ 下脚本。

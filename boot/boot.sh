@@ -10,7 +10,7 @@ PAYLOAD="$HERE/dada97i-dsu-varfix.bin"
 SUMS="$HERE/SHA256SUMS.txt"
 
 expect_loader=5993bb645712f9aa42b2f0bd4f319125a8d050f6a448e1932c9dd7d0cd89b656
-expect_payload=8e17fb183b83f8474398dae1957e0084252ca3b85d13d971a8da8f1ad759ea76
+expect_payload=0339db033e11f768a7a04bfffc889b4e5014b3b25c80a1abe0c4ca0273489f6e
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '\n错误：%s\n' "$*" >&2; exit 1; }
