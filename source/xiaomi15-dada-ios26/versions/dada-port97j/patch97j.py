@@ -32,13 +32,8 @@ LIT0_OFF, LIT1_OFF, LIT2_OFF = 0x120, 0x128, 0x138
 def u32(b, o):
     return struct.unpack_from('<I', b, o)[0]
 
-def main():
-    out = P(sys.argv[1]) if len(sys.argv) > 1 else HERE / 'build/radio97j-kernel.bin'
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sys.path.insert(0, str(SRC / 'tools'))
-    from check_v97i import unpack
-    payload = unpack((ROOT / 'dsu-kit/dada97i-dsu-varfix.bin').read_bytes())
-    src = payload['kernel']
+def patch_v97j(src: bytes) -> bytes:
+    """Return a copy of the V97i kernel with only the activation slot replaced."""
     assert len(src) == 19055648 and hashlib.sha256(src).hexdigest() == V97I_KERNEL_SHA
     assert src[FUNC_OFF:FUNC_OFF + 4] == bytes.fromhex('7f2303d5')  # pacibsp
     with tempfile.TemporaryDirectory() as td:
@@ -79,8 +74,17 @@ def main():
     assert diffs and diffs[0] >= FUNC_OFF and diffs[-1] < FUNC_OFF + SLOT
     sha = hashlib.sha256(patched).hexdigest()
     assert sha == OUT_SHA, sha
+    return bytes(patched)
+
+def main():
+    out = P(sys.argv[1]) if len(sys.argv) > 1 else HERE / 'build/radio97j-kernel.bin'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(SRC / 'tools'))
+    from check_v97i import unpack
+    payload = unpack((ROOT / 'dsu-kit/dada97i-dsu-varfix.bin').read_bytes())
+    patched = patch_v97j(payload['kernel'])
     out.write_bytes(patched)
-    print('PASS V97j binary patch', out, len(patched), sha)
+    print('PASS V97j binary patch', out, len(patched), hashlib.sha256(patched).hexdigest())
 
 if __name__ == '__main__':
     main()
