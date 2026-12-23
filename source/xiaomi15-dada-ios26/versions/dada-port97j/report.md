@@ -1,6 +1,6 @@
-# 小米 15 V97j 激活指示补齐（待构建）
+# 小米 15 V97j 激活指示补齐
 
-2026-12-24。本轮只改源码，未重编内核、未上机。手机已从 xnuloader 退回 Android 降温。
+2026-12-24。本轮只改源码，未重编内核；后续以二进制补丁形式在 V97k 上机验证。
 
 ## 背景
 
@@ -48,12 +48,17 @@ V97i 完整桥接盘（基于基础盘补回票据与 27 个 23G90 Mav25 固件�
 - 以 V97j 的 `hakios_bb_qmux.c` 替换 V97i 源码后，V97i 的 4 组 C 测试（`test_control`、`test_qmux`、`test97h`、`test_map`）全部通过。
 - 5 组 Python harness（`test_reopen`、`test97e`、`test97f`、`test97g`、`test97i`）依赖 Linux 的 `clang-21` 与 `-fno-pie/-no-pie`，本机 macOS 只有 Apple clang，未能原样运行；其中 qmux 部分已由上述 C 测试覆盖。
 
-## 未完成与下一步
+## 后续进展（2026-12-24）
 
-- 未生成 `dada-port97j` 内核镜像与 payload，未上机复测。
-- 本机未挂载原构建环境（Colima 配置指向 `/Volumes/BB2DROID`，当前未挂载；`/mnt/ios26-build` 不存在），无法重新编译/链接内核。
-- 构建环境就绪后：按 V97i 方式生成 `build97j.py`，仅替换 `hakios_bb_qmux.o`，重编并回拆校验，组装到 varfix 完整桥接盘上机，在 50~120 秒窗口内分段抓日志（避免环形缓冲覆盖），核对：
-  - `D97i` 主卡会话与 `D96i net reg=1`；
-  - CommCenter 是否出现 “Baseband activation result” 相关记录、carrier bundle/APN 配置、WDS `0xC7→0x0028` 与 `0x0020 Start Network`；
-  - 是否出现 `pdp_ip0..3` 与 IPA/GSI 双向流量。
+- Linux（Colima VM）内核构建环境已打通，可从干净源码重编 arm64e 内核，见
+  [docs/XNU-LINUX-BUILD.md](../../docs/XNU-LINUX-BUILD.md)。
+- V97k 在 V97j 补丁之上做了二进制诊断并上机实测，见
+  [dada-port97k/report.md](../dada-port97k/report.md)：CommCenter 已发出 `0xB00C ActivationRegister`，
+  内核按 23G90 布局回送激活 IND（`0x52=0` + 卡 1 ICCID/IMSI），`iccid_valid_mask=1`、
+  `imsi_valid_mask=1`、`bsp_b00c_ind=5`；UIM provisioning 成功、NR5G-SA 注册与 PS 附着正常。
+  **但 `wds_0020_ok=0`、`wds_00c7_translated=0`、无 `pdp_ip`**：CommCenter 未发起
+  WDS Start Network。因此「激活指示缺字段」已不是当前阻塞点，瓶颈后移到 APN/数据上下文建立。
+- 下一步：用已打通的源码构建环境把 WDS/QMI 诊断编进内核，查 carrier bundle/APN、
+  `mobileactivationd`、`com.apple.kvsd`、`net_test show/store` 接口列表与 IPA/GSI 状态；
+  未实测成功前 `cellular_data_verified` 保持 false。
 - 设备注意：本轮测试时手机运行 iOS 约 90 分钟、发热明显；后续真机验证应限时并在采集日志后立即重启回 Android。
