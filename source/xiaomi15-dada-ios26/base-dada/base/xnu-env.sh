@@ -16,3 +16,5 @@ export XNU_ARCH=${XNU_ARCH:-arm64}
 # On macOS the cctools, mig, unifdef and csh come from Xcode and the system instead of theos and
 # sources built here; the scripts look at this to choose.
 [ "$(uname -s)" = Darwin ] && export XNU_HOST_DARWIN=1
+# The last command above returns 1 on Linux; setup.sh sources this file under `set -e`.
+true

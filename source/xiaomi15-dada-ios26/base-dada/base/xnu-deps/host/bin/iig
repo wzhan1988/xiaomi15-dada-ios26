@@ -35,7 +35,18 @@ if [ -z "$src" ]; then
 fi
 if [ -z "$src" ]; then
   echo "iig shim: no pre-generated header for $name; emitting a stub (xnu-internal iig such as TestDextRematch)" >&2
-  echo "/* $name: iig stub (no pre-generated header available) */" > "$hdr"
+  if [ "$name" = TestDextRematch ]; then
+    cat > "$hdr" <<'HDR'
+#define TestDextRematch_ShouldStartFail_Args
+#define TestDextRematch_Start_Args IOService * provider
+#define TestDextRematch_Stop_Args IOService * provider
+#define TestDextRematch_Methods public:     kern_return_t Start(IOService * provider, OSDispatchMethod supermethod = NULL);     kern_return_t Stop(IOService * provider, OSDispatchMethod supermethod = NULL);
+#define TestDextRematch_KernelMethods protected:     bool ShouldStartFail_Impl(TestDextRematch_ShouldStartFail_Args);     kern_return_t Start_Impl(TestDextRematch_Start_Args);     kern_return_t Stop_Impl(TestDextRematch_Stop_Args);
+#define TestDextRematch_VirtualMethods
+HDR
+  else
+    echo "/* $name: iig stub (no pre-generated header available) */" > "$hdr"
+  fi
 else
   cp "$src" "$hdr"
 fi

@@ -138,3 +138,18 @@ kern_return_t __iig_stub_42(void) { return kIOReturnUnsupported; }
 kern_return_t __iig_stub_43(void) __asm__("__ZN9IOService9MetaClass8DispatchE5IORPC");
 kern_return_t __iig_stub_43(void) { return kIOReturnUnsupported; }
 }
+
+extern "C" {
+kern_return_t __iig_stub_x0(void) __asm__("__ZN15TestDextRematch4StopEP9IOServicePFiP15OSMetaClassBase5IORPCE");
+kern_return_t __iig_stub_x0(void) { return kIOReturnUnsupported; }
+kern_return_t __iig_stub_x1(void) __asm__("__ZN15TestDextRematch5StartEP9IOServicePFiP15OSMetaClassBase5IORPCE");
+kern_return_t __iig_stub_x1(void) { return kIOReturnUnsupported; }
+kern_return_t __iig_stub_x2(void) __asm__("__ZN15TestDextRematch9MetaClass8DispatchE5IORPC");
+kern_return_t __iig_stub_x2(void) { return kIOReturnUnsupported; }
+kern_return_t __iig_stub_x3(void) __asm__("__ZN20IOExtensiblePaniclog8DispatchE5IORPC");
+kern_return_t __iig_stub_x3(void) { return kIOReturnUnsupported; }
+kern_return_t __iig_stub_x4(void) __asm__("__ZN20IOExtensiblePaniclog9MetaClass8DispatchE5IORPC");
+kern_return_t __iig_stub_x4(void) { return kIOReturnUnsupported; }
+kern_return_t __iig_stub_x5(void) __asm__("__ZN9IOService9_DispatchEPS_5IORPC");
+kern_return_t __iig_stub_x5(void) { return kIOReturnUnsupported; }
+}

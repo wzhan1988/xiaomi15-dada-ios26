@@ -88,6 +88,13 @@ stage1() {
 			die "cannot unpack the macOS SDK"
 		rm -f macos-sdk.tar.xz
 	fi
+	# xnu-12377 (iOS 26) needs newer DriverKit headers than the 13.3 SDK's.  Point
+	# DRIVERKIT_HEADERS at a modern macOS SDK's Kernel.framework/Versions/A/Headers/DriverKit
+	# to overlay them (e.g. /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk/...).
+	if [ -n "${DRIVERKIT_HEADERS:-}" ] && [ -d "$DRIVERKIT_HEADERS" ]; then
+		log "overlaying DriverKit headers from $DRIVERKIT_HEADERS"
+		cp -a "$DRIVERKIT_HEADERS/." MacOSX13.3.sdk/System/Library/Frameworks/Kernel.framework/Headers/DriverKit/
+	fi
 
 	# --- host tools ----------------------------------------------------------------------------
 	mkdir -p host/bin
@@ -122,6 +129,8 @@ stage1() {
 	done
 	link "$CCTOOLS/ld" host/bin/ld64
 	link xnu-clang host/bin/xnu-clang++
+	# makesyscalls.sh needs an awk that keeps \( in its output; mawk (Ubuntu's default) eats it
+	if command -v gawk >/dev/null 2>&1; then link "$(command -v gawk)" host/bin/awk; fi
 
 	# --- the SDK -------------------------------------------------------------------------------
 	# The makefiles ask xcrun (ours: host/bin/xcrun) for an SDK and a platform directory.
@@ -232,7 +241,7 @@ stage2() {
 		log "building libfirehose_kernel.a"
 		mkdir -p build/firehose
 		xnu-clang -arch ${XNU_ARCH:-arm64} -c -Os -mkernel -nostdinc -fno-builtin \
-			-DKERNEL=1 -DKERNEL_PRIVATE=1 -DXNU_KERNEL_PRIVATE=0 -DPRIVATE=1 -D__DARWIN_64_BIT_INO_T=1 \
+			-DKERNEL=1 -DKERNEL_PRIVATE=1 -DXNU_KERNEL_PRIVATE=1 -DPRIVATE=1 -D__DARWIN_64_BIT_INO_T=1 \
 			-DDISPATCH_USE_DTRACE=0 -DOS_ATOMIC_CONFIG_MEMORY_ORDER_DEPENDENCY=1 \
 			-DOS_ATOMIC_CONFIG_STARVATION_FREE_ONLY=0 -DOS_FIREHOSE_SPI=1 -DARM64_BOARD_CONFIG_BCM2837 \
 			-Ilibdispatch -Ilibdispatch/src -Ilibdispatch/src/firehose \

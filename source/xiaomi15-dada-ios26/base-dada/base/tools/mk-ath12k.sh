@@ -28,6 +28,9 @@
 # usage: tools/mk-ath12k.sh [fetch]
 set -e
 LINUX=v7.0.14
+# kernel.org throttles this sparse clone to a crawl; GitHub's gregkh/linux mirror carries the
+# same tag. Override with LINUX_GIT_URL if neither is reachable.
+LINUX_GIT_URL=${LINUX_GIT_URL:-https://github.com/gregkh/linux.git}
 ATH12KWIFI=f6bf561f92cc42761bdd417fce1d53fe1db9477c
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 B=$ROOT/xnu-deps/build/ath12k
@@ -39,7 +42,12 @@ if [ ! -f deps/linux/drivers/net/wireless/ath/ath12k/core.c ]; then
 	rm -rf deps/linux
 	mkdir -p deps
 	git clone -q --depth 1 --branch $LINUX --filter=blob:none --sparse \
-		https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git deps/linux
+		"$LINUX_GIT_URL" deps/linux || {
+			echo "mk-ath12k.sh: $LINUX_GIT_URL failed, trying kernel.org" >&2
+			rm -rf deps/linux
+			git clone -q --depth 1 --branch $LINUX --filter=blob:none --sparse \
+				https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git deps/linux
+		}
 	git -C deps/linux sparse-checkout set --no-cone /drivers/net/wireless/ath/ /drivers/bus/mhi/ /include/ \
 		/drivers/soc/qcom/qmi_interface.c /drivers/soc/qcom/qmi_encdec.c
 fi
