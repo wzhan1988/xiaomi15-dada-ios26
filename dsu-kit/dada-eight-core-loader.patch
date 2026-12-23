@@ -1,0 +1,61 @@
+--- a/xnuloader/loader.c
++++ b/xnuloader/loader.c
+@@ -2668,6 +2668,22 @@
+ 	return status;
+ }
+ 
++static void
++prepare_secondary_cpu_entry(void)
++{
++	other_cpu_start.probe_keys_pa = g_probe_keys_pa;
++	psci_by_hvc = PLAT->psci_hvc;
++	for (int k = 0; k < 8; k++) {
++		secondary_probe[k] = 0;
++	}
++	clean_dcache((uint64_t)(uintptr_t)secondary_probe, (uint64_t)(uintptr_t)secondary_probe + sizeof(secondary_probe));
++	/* what the kernel's other cores read with their caches off on the way in (secondary_cpu_entry) */
++	clean_dcache((uint64_t)(uintptr_t)&secondary_cpu_entry, (uint64_t)(uintptr_t)&secondary_cpu_entry + 0x200);
++	clean_dcache((uint64_t)(uintptr_t)&g_probe_keys_pa, (uint64_t)(uintptr_t)&g_probe_keys_pa + 8);
++	clean_dcache((uint64_t)(uintptr_t)&other_cpu_start, (uint64_t)(uintptr_t)&other_cpu_start + sizeof(other_cpu_start));
++	clean_dcache((uint64_t)(uintptr_t)&psci_by_hvc, (uint64_t)(uintptr_t)&psci_by_hvc + 8);
++}
++
+ /*
+  * Run the kernel on the core with that MPIDR and wait until it is back. Returns 0 when it has
+  * been and gone (the caller goes on as after loader_return_stub), a negative number if the
+@@ -2688,11 +2704,9 @@
+ 	running_slide = slide;
+ 	other_cpu_start.entry = entry;
+ 	other_cpu_start.boot_args = boot_args_pa;
+-	other_cpu_start.probe_keys_pa = g_probe_keys_pa;                 /* hakios probe inputs */
+ 	other_cpu_probe_key0 = other_cpu_probe_key1 = other_cpu_probe_autia = 0;
+ 	other_cpu_stage = 0;
+ 	other_cpu_done = 0;
+-	psci_by_hvc = PLAT->psci_hvc;
+ 	/* that core starts with its caches off: all it reads must be in memory, not in this core's cache */
+ 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key0, (uint64_t)(uintptr_t)&other_cpu_probe_key0 + 8);
+ 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key1, (uint64_t)(uintptr_t)&other_cpu_probe_key1 + 8);
+@@ -2700,15 +2714,7 @@
+ 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_start, (uint64_t)(uintptr_t)&other_cpu_start + sizeof(other_cpu_start));
+ 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_stage, (uint64_t)(uintptr_t)&other_cpu_stage + 8);
+ 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_done, (uint64_t)(uintptr_t)&other_cpu_done + 8);
+-	clean_dcache((uint64_t)(uintptr_t)&psci_by_hvc, (uint64_t)(uintptr_t)&psci_by_hvc + 8);
+ 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_entry, (uint64_t)(uintptr_t)&other_cpu_entry + 0x1000);
+-	for (int k = 0; k < 8; k++) {
+-		secondary_probe[k] = 0;
+-	}
+-	clean_dcache((uint64_t)(uintptr_t)secondary_probe, (uint64_t)(uintptr_t)secondary_probe + sizeof(secondary_probe));
+-	/* what the kernel's other cores read with their caches off on the way in (secondary_cpu_entry) */
+-	clean_dcache((uint64_t)(uintptr_t)&secondary_cpu_entry, (uint64_t)(uintptr_t)&secondary_cpu_entry + 0x100);
+-	clean_dcache((uint64_t)(uintptr_t)&g_probe_keys_pa, (uint64_t)(uintptr_t)&g_probe_keys_pa + 8);
+ 	clean_dcache((uint64_t)(uintptr_t)loader_ctx, (uint64_t)(uintptr_t)loader_ctx + 64);
+ 	clean_dcache((uint64_t)(uintptr_t)loader_ctx, (uint64_t)(uintptr_t)loader_ctx + sizeof(loader_ctx));
+ 
+@@ -4197,6 +4203,7 @@
+ 			/* Do not enter the kernel at all: exercise only the return path. */
+ 			jump_to_kernel((uint64_t)(uintptr_t)&loader_return_stub, 0);
+ 		}
++		prepare_secondary_cpu_entry();
+ 		if (kernel_mpidr != this_mpidr) {
+ 			int64_t status = run_on_other_cpu(kernel_mpidr, entry_va + slide, ba_pa, kernel_live, slide, kernel_budget);
+ 

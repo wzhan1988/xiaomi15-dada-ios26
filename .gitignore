@@ -1,0 +1,12 @@
+# 本地环境与系统文件
+.DS_Store
+.workbuddy/
+__pycache__/
+*.pyc
+
+# 交接包中的大型镜像与分卷（需要时从原始 zip 提取，不入库）
+dsu-kit/*.bin
+dsu-kit/*.apfs
+dsu-kit/*.img
+dsu-kit/*.gz
+dsu-kit/*.gz.part*
