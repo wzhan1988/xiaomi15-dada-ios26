@@ -10,7 +10,7 @@ PAYLOAD="$HERE/dada97i-dsu-nopersona.bin"
 SUMS="$HERE/SHA256SUMS.txt"
 
 expect_loader=5993bb645712f9aa42b2f0bd4f319125a8d050f6a448e1932c9dd7d0cd89b656
-expect_payload=eb656ef52ca824439603a7051007a4ea7b2f9263c3810f128c72669b6012ba50
+expect_payload=59d96f6c70209e409d1082d9a21b49cfa65098983867b6811d8b5a2604132acf
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '\n错误：%s\n' "$*" >&2; exit 1; }

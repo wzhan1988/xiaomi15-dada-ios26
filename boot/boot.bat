@@ -12,7 +12,7 @@ echo == Verifying SHA-256
 for /f "tokens=1" %%H in ('certutil -hashfile dada92-usb.img SHA256 ^| findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f]*$"') do set H_LOADER=%%H
 for /f "tokens=1" %%H in ('certutil -hashfile dada97i-dsu-nopersona.bin SHA256 ^| findstr /r /c:"^[0-9A-Fa-f][0-9A-Fa-f]*$"') do set H_PAYLOAD=%%H
 if /i not "%H_LOADER%"=="5993bb645712f9aa42b2f0bd4f319125a8d050f6a448e1932c9dd7d0cd89b656" goto :badhash
-if /i not "%H_PAYLOAD%"=="eb656ef52ca824439603a7051007a4ea7b2f9263c3810f128c72669b6012ba50" goto :badhash
+if /i not "%H_PAYLOAD%"=="59d96f6c70209e409d1082d9a21b49cfa65098983867b6811d8b5a2604132acf" goto :badhash
 echo dada92-usb.img  OK
 echo dada97i-dsu-nopersona.bin OK
 

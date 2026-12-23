@@ -1205,7 +1205,9 @@ var_fs_hfs_try_mount(int *freshly_formatted_out)
 static void
 mount_writable(void)
 {
-	static char skeleton[16384];
+	/* iOS 26's /etc/var.skel with our appended var/ files passed the old 16 KB buffer and was cut
+	 * in the middle of a line, losing the migration markers and preferences that follow; keep room */
+	static char skeleton[65536];
 	static const char *const markers[] = { "/private/var/db/diagnostics/.migrated",
 		                               "/private/var/db/diagnostics/timesync/.migrated", "/private/var/db/uuidtext/.migrated" };
 	static const char hfs_migrated_marker[] = "/private/var/.redwood_hfs_migrated";
