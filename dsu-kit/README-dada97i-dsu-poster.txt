@@ -23,7 +23,8 @@ dada97i-dsu-poster.bin 说明
     dadascan_zc_pipe=1、fb_scanout_parallel=1 等）不变。
     此前 1206 行宽与面板 4800 字节/行不匹配，出现彩色横向撕裂条纹。
   - RAM 盘（APFS 79,990,784 字节，较 varfix 79,929,344 字节多 61,440）：
-      * 继承 varfix 的 /var.skel 修复（9,847 字节，146 目录 / 20 文件）。
+      * 在 varfix /var.skel 修复（原 9,847 字节，146 目录 / 20 文件）基础上，
+        将 localtime 链接改为 Asia/Shanghai（9,853 字节，见文末「时区与时间」）。
       * 新增 /redwood/r1、r2、r3：原有 libredwood26.dylib、
         libredwood26_settings.dylib、libredwood26_persona.dylib 的副本
         （原 /redwood/lib/libredwood26*.dylib 仍保留）。
