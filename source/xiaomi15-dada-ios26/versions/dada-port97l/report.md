@@ -130,15 +130,75 @@ poster 盘（`root-new3.apfs`，来自 v97i-root3）没有
 同一 cmdline 换成 V97i 交付内核（`/private/tmp/v97i-kernel.bin`）后，loader 只回
 32767 字节的装载日志，没有任何内核日志或录制缓冲——交付内核不含 loader 日志回交功能。
 
+### 结论 7：补进 Mav25 固件后基带全链路就绪，但 CommCenter 的 Sahara HELLO 没有应答
+
+把桥接盘里的 `/726564…/usr/local/standalone/firmware/Baseband/Mav25`（27 个文件，
+含 `Info.plist`、`bbcfg.mbn`、`qdsp6sw.mbn`，共 197 MB）复制进 poster 根
+`/private/tmp/v97i-root3`，用
+`mkapfs.py -z --plain fw -o root-new4.apfs com.apple.fairplayd.H2=v97i-root3`
+重做根盘（212,901,888 字节，SHA-256
+`6c6de005f6fcaea04a6bce85e6612cf95a8835d71dd50d723438c71726ae8126`），
+配重链内核 + 蜂窝 cmdline（937 B）打包 `/private/tmp/dada97l-sim-test5.bin`
+（232,147,928 字节，SHA-256 `7e986088e13e2099146f6a9e2f911f03560a97b3e7d86bf15901b100985bec7b`）。
+为拿到 100 s 之后的日志，另把 `loader_log_tail` 提到 1,400,000（`test6`，
+cmdline 939 B，SHA-256 `4cc2ed01…`），一次干净上电（先 `fastboot -s xnuloader reboot`
+回 Android 再重新引导）后取回 1.4 MB 完整内核日志（`logs/run-v97l-sim2/full-clean-run.log`）。
+
+固件缺口确实补上了：
+
+```
+D97c source=0 via_link=0
+D96j paths preboot=0 firmware=0
+mpss-m1:   M3 baseband bridge -> modem_ready=1 (+1968 ms, dms=1 nas=1 uim=1 wds=1 wda=1 dpm=1 ipa_rdy=1)
+HakiosBaseband: modem_ready=1 in_reset=0 bootstage=2 servers=55
+D96i sim round=3 slots=2 card0=1 usim0=7 primary=7
+```
+
+即 `AppleBaseband` 已经接受这棵树、modem 在 129.8 s 就绪、SIM 在 modem 侧被认到
+（`card0=1 usim0=7`）。但 iOS 侧仍在 Sahara 阶段停住，CommCenter 一共发了 16 次
+HELLO、一次应答都没读到，此后不再重试（同一计数在全部 4 个 phase 完全不变）：
+
+```
+D97d sahara phase=0 opened=3 opens=16 owner=0 hello=16 retries=0 reads=0 pops=0 writes=0 in=0 out=16 queued=1 dropped=0 last=0
+D97f exchange phase=0 requests=0 left=0 chunks=0 done=0 errors=0     <- 一次 BHI 交换都没发生
+D97e transport phase=0 visible=1 in=16 out=16 other=0 sync=0 sent=32 failed=0 short=16 long=0
+D96j opens phase=0 bb=43 fail=0 ctrl=0 open=0 ifaces=3 channels=0 resets=46 image=0 sahara=1
+D96j local phase=1 ready=1 in_reset=0 bootstage=2 servers=55 clients=0 ctl_reqs=0 local_handled=0 dropped=0 qmux1_tx=0 qmux1_rx=0 qmux2_tx=0 qmux2_rx=0
+D97i status phase=3 enabled=1 primary=0 other=0 invalid=0 reads=0 skipped=0 attempted=0 response=0 result=-1 error=-1 gate=3
+HakiosBaseband: AppleBaseband reset sel=1 in0=0x1 fake=0 stage=0 prev_blk=0x0 proc=CommCenter[17] rc=0x0
+```
+
+对照 V97k 用**交付 V97i 内核**跑桥接盘时的同一组计数
+（`logs/run-v97k8-diag/live4.log`）：
+
+```
+D97d sahara phase=0 ... hello=8 ... reads=32 pops=32 writes=24 ... queued=0 last=5
+D97f exchange phase=0 requests=8 left=0 chunks=8 done=8 errors=0
+D96j local phase=1 ... clients=71 ctl_reqs=149 ... qmux1_tx=541 qmux1_rx=268
+D97i status phase=2 ... reads=1 ... attempted=1 response=1 result=0 error=0 gate=0
+```
+
+两次的唯一实质差别是内核：V97k 是交付 V97i 内核 + 二进制诊断桩，本轮是源码重编内核
+（宿主 `ld` 重链，SHA `68a0d380…`）。也就是说，**重编内核的虚拟基带没有把 Sahara
+HELLO 的应答交回 CommCenter**（`D97f requests=0`、`D97d reads=0`，一个应答卡在
+`queued=1`），CommCenter 重试 16 次后放弃，于是没有 QMUX、没有 `uim_0020`，
+`mpss_bb_uim_prov_req` 一直为 0，D97i 的三次 fresh read 也就从未发出。
+这不是激活指示 TLV 的问题——本轮 builder 的 `0x50=3/0x52` 修复还没被用到。
+
+同时确认两点：poster 根盘只加 197 MB 固件后从 80 MB 涨到 213 MB，上机加载、进桌面都正常；
+`bb_fake_boot=1` 的旁路镜像（`test7`）上机后日志里完全没有 `mpss-*`/`D97*` 行，不能作为
+绕过 Sahara 的捷径，本轮不采用。
+
 ### 下一步
 
-1. 把桥接盘里的 `usr/local/standalone/firmware/Baseband/Mav25`（27 个文件）与
-   `/private/preboot` 链接补进 poster 根（`/private/tmp/v97i-root3`），
-   用 `mkapfs.py -z --plain fw` 重做根盘，保留时区 Asia/Shanghai 与 PosterBoard 注入。
-2. 用新根盘 + 重链内核（SHA `68a0d380…`）+ 蜂窝 cmdline（≤940 字节）重打包上机：
-   先确认 `D97c source=0 firmware=0`、`D97i attempted=1 result=0`、
-   `bsp_b00c_ind` 增长、`uim_0020` 读卡；再抓 `oem recording` 看状态栏/设置是否出现运营商。
-3. 若激活指示仍不被接受，再按 `annibale_bb_activation.h` 逐 TLV 核对（本轮已把 `0x50`
-   改为线值 3、补 `0x52`、副卡 `0x51/0x46/0x47`）。
+1. 用**交付 V97i 内核** + 本轮的新根盘（含 Mav25）与蜂窝 cmdline 复跑一次，只按屏幕
+   （状态栏/Settings→蜂窝）判断 Sahara 是否通过，以确认「Sahara 无应答」是重编内核
+   独有的回归，而不是根盘差异。
+2. 若确认是重编内核回归：重点查虚拟基带的 BHI/Sahara 交换路径
+   （`hakios_bb_qmux.c` 的 `hakios_bb_sahara_*` 与 AppleBasebandPCI 的
+   UserClient 读写/中断投递），并与交付内核同函数反汇编对比；此前重编内核已经因
+   `copyio` 表链接缺陷出过同类问题，优先怀疑宿主重链/工具链差异。
+3. Sahara 打通后才轮到激活指示：确认 `bsp_b00c_ind` 增长、`uim_0020` 读卡、
+   `D97i attempted=1 result=0`，再抓屏幕确认运营商显示。
 
 
