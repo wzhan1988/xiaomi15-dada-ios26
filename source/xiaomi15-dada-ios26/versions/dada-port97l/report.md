@@ -87,18 +87,58 @@ D96 bridge stopped: no verified EFS RAM snapshot
 各轮里没有出现过该校验失败，因此怀疑是重链内核的 UFS mailbox 读（`ufs_read_mailbox`）
 在系统高负载下不具确定性，待定位。桥接在 EFS 校验处中止，所以 SIM 仍未被识别。
 
-### 结论 4：交付内核无法用于本轮取证
+### 结论 4：干净电源周期下 EFS 校验通过，modem 全链路就绪
+
+退到 Android（重新上电）后用同一 payload 重跑（`logs/run-v97l-sim/r4-live2/3.log`），
+EFS 校验不再失败：
+
+```
+mpss-m1:   QRTR NEW_SERVER -> node 0: core=4/4 (pd64/rmtfs14/dhms52/ssreq53), tftp4096=16/16, ipa49=1/1
+mpss-m1:   rmtfs OPEN "/boot/modem_fs1" -> caller=1 (EFS-RAM-shadow, sz=8388608 B, reconn=0, zero LUN5 writes)
+mpss-m1:   M3 baseband bridge -> modem_ready=1 (+1862 ms, dms=1 nas=1 uim=1 wds=1 wda=1 dpm=1 ipa_rdy=1)
+D96i sim round=3 slots=2 card0=1 usim0=7 primary=7
+mpss-m1:   bounded run complete (60 s, mpss_keep=0) -> orderly shutdown
+mpss-m1:   EFS LUN5 verify (shutdown): CLEAN (0 disk bytes modified)
+```
+
+所以上一轮的 SHA 不一致是同一电源周期内多次启动/反复刷写后的暂态，干净上电即消失。
+
+### 结论 5：iOS 侧根本没碰基带——poster 盘缺 Mav25 固件目录
+
+同轮 `D97i`/`D97g` 全是 0：
+
+```
+D97i status phase=3 enabled=1 primary=0 other=0 invalid=0 reads=0 skipped=0 attempted=0 response=0 result=-1 error=-1 gate=3
+D97g qmux   phase=3 matched=1 blocked=0 bad_svc=0 remote=0 route=0 assigned=0 forwarded=0
+```
+
+即 CommCenter 从未发起 UIM provisioning / QMUX 请求。对照资源路径打印：
+
+| 运行 | `D97c source=` | `D96j paths firmware=` |
+|---|---|---|
+| V97k 桥接盘（`run-v97k8-diag`） | 0（找到） | 0（找到） |
+| 本轮 poster 盘（`run-v97l-sim/r4`） | 2（ENOENT） | 2（ENOENT） |
+
+poster 盘（`root-new3.apfs`，来自 v97i-root3）没有
+`/usr/local/standalone/firmware/Baseband/Mav25`（23G90 Mav25 固件与票据）以及
+`/private/preboot` 链接，AppleBaseband 因此不会把基带拉起来，CommCenter 也就没有
+任何 QMUX 流量。V97k 用的桥接盘（`dada-bridge-diag2-ram.img`）里带着这套固件，所以
+那时能走到激活注册。
+
+### 结论 6：交付内核无法用于本轮取证
 
 同一 cmdline 换成 V97i 交付内核（`/private/tmp/v97i-kernel.bin`）后，loader 只回
-32767 字节的装载日志，没有任何内核日志或录制缓冲——交付内核不含 loader 日志回交功能，
-所以蜂窝链路的现场只能靠重编内核观察。
+32767 字节的装载日志，没有任何内核日志或录制缓冲——交付内核不含 loader 日志回交功能。
 
 ### 下一步
 
-1. 定位 EFS 校验失败：在 `hakios_bb_efs_verify()` 里对不一致分区做一次重读/多数票并打印
-   两次 sha（不含明文），确认是读不稳定还是快照本身错；必要时修 `ufs_read_mailbox`
-   的 DMA/缓存同步。
-2. EFS 通过后重跑同一 payload，看 `D96i sim` / `D97i status` 与 CommCenter 是否开始读卡
-   （`bsp_b00c_ind`、`0x42/0x43`、`uim_0020`），再抓锁屏状态栏与 `oem recording`。
-3. 确认后再把新内核打进 poster / 日常盘，并把蜂窝 cmdline 写进打包脚本。
+1. 把桥接盘里的 `usr/local/standalone/firmware/Baseband/Mav25`（27 个文件）与
+   `/private/preboot` 链接补进 poster 根（`/private/tmp/v97i-root3`），
+   用 `mkapfs.py -z --plain fw` 重做根盘，保留时区 Asia/Shanghai 与 PosterBoard 注入。
+2. 用新根盘 + 重链内核（SHA `68a0d380…`）+ 蜂窝 cmdline（≤940 字节）重打包上机：
+   先确认 `D97c source=0 firmware=0`、`D97i attempted=1 result=0`、
+   `bsp_b00c_ind` 增长、`uim_0020` 读卡；再抓 `oem recording` 看状态栏/设置是否出现运营商。
+3. 若激活指示仍不被接受，再按 `annibale_bb_activation.h` 逐 TLV 核对（本轮已把 `0x50`
+   改为线值 3、补 `0x52`、副卡 `0x51/0x46/0x47`）。
+
 
