@@ -213,6 +213,23 @@ source/xiaomi15-dada-ios26/tools/host-relink-kernel.sh /private/tmp/rebuilt-kern
 在 `/Volumes/BB2DROID/ios26-build/xnu-dada-v97i` 源码树里，尚未整理成仓库补丁；
 `cpus=1` 是否仍必要（上轮 `cpus=8` 挂起是否也源于同一张表）待用宿主链接内核复测。
 
+### 屏幕取证：`oem screenshot` 不行，用内核录制（2026-12-24 15:04）
+
+`oem screenshot` 交给宿主的是 loader 记下的 GOP 帧缓冲（`getvar screen` 报 1200 2670 4800），
+它不是 iOS 实际扫描输出的那块内存：dump 出来基本全黑，只有顶部几条错行撕裂的白色条带
+（内核 cmdline 里 `fbwidth=1206`，与 GOP 的 1200 也不一致），不能用来判断桌面。
+
+真正可用于取证的是内核显示驱动自带的录制：cmdline 加
+`rec_secs=6 rec_start=80 rec_mb=480`（`rec_step` 默认 3，即 1/3 分辨率、RGB 三字节），
+内核会把合成后的每一帧序列化到一块物理连续内存（`RWREC003` 头 + 每帧时间戳与像素），
+返回 loader 后 `oem recording` + `fastboot get_staged` 取回，再用
+`base/tools/recording.py`（或按头结构自己解 PNG）取出帧。本轮 test7 在
+`cpus=1 loader_return_after=125 rec_secs=6 rec_start=80 rec_mb=480` 下取回
+193 帧（402×890，`logs/run-rebuilt-src8/rec7.bin`，207,156,196 字节），最后一帧就是
+iOS 锁屏：状态栏绿色充电电池 90%、中文日期「12月15日周二 · 丙午年冬月初七」、
+大时钟 04:40、底部「向上轻扫以打开」和 Home 指示条——见
+[`img/xnu-rebuilt-lockscreen.png`](img/xnu-rebuilt-lockscreen.png)。
+
 ## 6. 后续
 
 1. 重编内核已能稳定进桌面（`cpus=1`，宿主 `ld` 链接）。下一步：把 V97k 诊断确认的蜂窝缺口
