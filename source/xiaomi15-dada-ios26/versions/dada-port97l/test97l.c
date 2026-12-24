@@ -55,7 +55,7 @@ int main(void){
    assert(r.evt_ms_a==i&&o[2][10]==i);
   }
  }
- /* V97j: 23G90 activation indication carries the result (0x52=0) and identities. */
+ /* V97j/V97l: activation indication carries accepted slots and identities. */
  {
   struct hakios_bb_qmux aq;
   uint8_t ind[256], iccid[10]={1,2,3,4,5,6,7,8,9,0x10}, imsi[8]={1,2,3,4,5,6,7,8};
@@ -65,7 +65,8 @@ int main(void){
   aq.act_registered=1U;aq.act_cid=0x21;
   assert(hakios_bb_qmux_build_activation_ind(&aq,ind,sizeof ind)>0);
   assert(ind[6]==HAKIOS_BB_QMI_FLAG_IND&&bb_rd16(ind+9)==0xB00CU&&ind[4]==HAKIOS_BB_SVC_BSP);
-  tl=bb_rd16(ind+11);v=qmi_tlv_find(ind+13,tl,0x52U,&vl);assert(v&&vl==1U&&v[0]==0U);
+  tl=bb_rd16(ind+11);
+  assert(qmi_tlv_find(ind+13,tl,0x52U,&vl)==NULL);
   v=qmi_tlv_find(ind+13,tl,0x01U,&vl);assert(v&&vl==1U&&v[0]==0U);
   v=qmi_tlv_find(ind+13,tl,0x4FU,&vl);assert(v&&vl==1U&&v[0]==2U);
   /* 23G90 MCommandDrivers maps the wire value 3 to kCardProvisionedStateProvisioned;
@@ -73,10 +74,14 @@ int main(void){
   v=qmi_tlv_find(ind+13,tl,0x50U,&vl);assert(v&&vl==1U&&v[0]==3U);
   v=qmi_tlv_find(ind+13,tl,0x56U,&vl);assert(v&&vl==1U&&v[0]==1U);
   v=qmi_tlv_find(ind+13,tl,0x57U,&vl);assert(v&&vl==1U&&v[0]==1U);
-  /* No iPadOS 17 bridge leftovers: they have no 23G90 meaning. */
-  assert(qmi_tlv_find(ind+13,tl,0x53U,&vl)==NULL&&qmi_tlv_find(ind+13,tl,0x54U,&vl)==NULL);
-  assert(qmi_tlv_find(ind+13,tl,0x58U,&vl)==NULL&&qmi_tlv_find(ind+13,tl,0x59U,&vl)==NULL);
-  assert(qmi_tlv_find(ind+13,tl,0x63U,&vl)==NULL&&qmi_tlv_find(ind+13,tl,0x64U,&vl)==NULL);
+  /* 0x53/0x54 accepted、0x58/0x59/0x63/0x64 归零，与 ios-27.2-on-xiaomi15ultra 的
+   * cbm_activation 一致（iOS 27.2 的 CommCenter 仍按 mutable TLV 解析）。 */
+  v=qmi_tlv_find(ind+13,tl,0x53U,&vl);assert(v&&vl==1U&&v[0]==1U);
+  v=qmi_tlv_find(ind+13,tl,0x54U,&vl);assert(v&&vl==1U&&v[0]==1U);
+  v=qmi_tlv_find(ind+13,tl,0x58U,&vl);assert(v&&vl==1U&&v[0]==0U);
+  v=qmi_tlv_find(ind+13,tl,0x59U,&vl);assert(v&&vl==1U&&v[0]==0U);
+  v=qmi_tlv_find(ind+13,tl,0x63U,&vl);assert(v&&vl==1U&&v[0]==0U);
+  v=qmi_tlv_find(ind+13,tl,0x64U,&vl);assert(v&&vl==1U&&v[0]==0U);
   assert(qmi_tlv_find(ind+13,tl,0x42U,&vl)==NULL&&qmi_tlv_find(ind+13,tl,0x43U,&vl)==NULL);
   assert(qmi_tlv_find(ind+13,tl,0x51U,&vl)==NULL&&qmi_tlv_find(ind+13,tl,0x46U,&vl)==NULL);
   memcpy(aq.iccid_bcd[0],iccid,10);aq.iccid_valid_mask=1U;
@@ -96,7 +101,7 @@ int main(void){
   memcpy(aq.imsi_bcd[1],imsi,8);aq.imsi_valid_mask=3U;
   assert(hakios_bb_qmux_build_activation_ind(&aq,ind,sizeof ind)>0);
   tl=bb_rd16(ind+11);v=qmi_tlv_find(ind+13,tl,0x47U,&vl);assert(v&&vl==8U&&!memcmp(v,imsi,8));
-  puts("PASS V97l activation indication (0x52 result, card provisioned wire 3, ICCID/IMSI gated)");
+  puts("PASS V97l activation indication (accepted 0x53/0x54, card provisioned wire 3, ICCID/IMSI gated)");
  }
 
  puts("PASS both channels: preserve subscription, local attach, 33 COEX cases, 96 pure/mixed/malformed NAS extension cases each, response routing, DMS passthrough");

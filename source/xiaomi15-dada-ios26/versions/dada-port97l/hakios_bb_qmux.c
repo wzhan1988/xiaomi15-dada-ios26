@@ -3401,24 +3401,23 @@ uint32_t
 hakios_bb_qmux_build_activation_ind(const struct hakios_bb_qmux *q, uint8_t *out, uint32_t room)
 {
 	/*
-	 * 23G90 BSP 0xb00c activation indication, per the K90 (annibale) bridge's
-	 * annibale_bb_activation.h, which reads the layouts out of the 23G90
-	 * libCommCenterMCommandDrivers:
-	 *   TLV 0x01 ActivationState      = 0 (kActivated); CommCenter drops the whole
-	 *                                    indication for any value but kActivated/kReady
-	 *   TLV 0x4f Service provisioned  = 2 (kProvisioned, as on iPadOS 17)
-	 *   TLV 0x50 Card provisioned     = 3 on the wire: 23G90 MCommandDrivers maps 3 to 2
-	 *                                    (kCardProvisionedStateProvisioned). Wire 2 reaches
-	 *                                    kCardProvisionedStateProvisioningFailed instead,
-	 *                                    which is why the card was never "recognised".
-	 *   TLV 0x56, 0x57                = 1 (slot 1/2 accepted by the SIM lock)
-	 *   TLV 0x52 Activation result    = 0 (CommCenter takes 0 or 2, logs
-	 *                                    "Baseband activation result is unexpected!" otherwise)
-	 *   TLV 0x42, 0x43 slot 1 ICCID (10B) and IMSI (8B), reading-order BCD padded with F,
-	 *   sent once CommCenter's own UIM Read Transparent answers supplied them; without
-	 *   the ICCID every activation query ends in "BB activated, but there is no SIM".
-	 *   TLV 0x51 (slot 2 provisioned, wire 3), 0x46, 0x47: the same for slot 2 when known.
-	 * The older iPadOS 17 bridge TLVs (0x53/0x54/0x58/0x59/0x63/0x64) are not sent.
+	 * BSP 0xb00c activation indication. TLV 集合对照
+	 * Chiron525/ios-27.2-on-xiaomi15ultra 的 package/qcom-baseband
+	 * （cbd_activation_state / cbm_activation，SM8750 Mav25 实机跑通 iOS 27.2）：
+	 *   TLV 0x01 ActivationState            = 0 (kActivated)
+	 *   TLV 0x4f Service provisioned        = 2 (kProvisioned，legacy，只作用于 slot 1)
+	 *   TLV 0x50 Card provisioned           = 3 on the wire：MCommandDrivers 把线值 3 映到
+	 *                                        kCardProvisionedStateProvisioned，线值 2 落到
+	 *                                        ProvisioningFailed
+	 *   TLV 0x56 / 0x57 Slot1/2 accepted     = 1（SIM 锁判定；slot 1 不是 accepted 时
+	 *                                        CommCenter 会打 "BB activated, but there is no SIM"）
+	 *   TLV 0x53 / 0x54                      = 1 (accepted)
+	 *   TLV 0x58 / 0x59 / 0x63 / 0x64        = 0
+	 *   TLV 0x42 / 0x43 slot 1 ICCID (10B) / IMSI (8B)，reading-order BCD 补 F；
+	 *   没有 0x42 时每次激活查询都以 "BB activated, but there is no SIM" 结束
+	 *   TLV 0x51 (slot 2 provisioned, wire 3) + 0x46 / 0x47：slot 2 已知时同样发
+	 * 0x53/0x54/0x58/0x59/0x63/0x64 不是 iPadOS 17 遗留：同一套 CommCenter 在
+	 * iOS 27.2 上仍按 mutable TLV 解析，缺 0x53/0x54 会按"未接受"处理。
 	 */
 	uint8_t tlvs[96];
 	uint32_t w = 0U;
@@ -3426,7 +3425,8 @@ hakios_bb_qmux_build_activation_ind(const struct hakios_bb_qmux *q, uint8_t *out
 	uint8_t service_prov = 2U;      /* kProvisioned */
 	uint8_t card_prov = 3U;         /* wire 3 -> kCardProvisionedStateProvisioned */
 	uint8_t yes = 1U;               /* Slot 1/2 accepted by the SIM lock */
-	uint8_t result = 0U;            /* 23G90 activation result */
+	uint8_t accepted = 1U;          /* 0x53 / 0x54 accepted */
+	uint8_t zero = 0U;              /* 0x58 / 0x59 / 0x63 / 0x64 */
 
 	if (q == NULL || q->act_registered == 0U || out == NULL) {
 		return 0U;
@@ -3436,7 +3436,12 @@ hakios_bb_qmux_build_activation_ind(const struct hakios_bb_qmux *q, uint8_t *out
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x50U, &card_prov, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x56U, &yes, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x57U, &yes, 1U);
-	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x52U, &result, 1U);
+	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x53U, &accepted, 1U);
+	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x54U, &accepted, 1U);
+	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x58U, &zero, 1U);
+	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x59U, &zero, 1U);
+	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x63U, &zero, 1U);
+	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x64U, &zero, 1U);
 	if ((q->iccid_valid_mask & 0x01U) != 0U) {
 		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x42U,
 		    q->iccid_bcd[0], HAKIOS_BB_ICCID_BCD_LEN);

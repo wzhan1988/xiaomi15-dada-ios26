@@ -253,14 +253,50 @@ mpss-m2:   UIM provisioning gate=assigned
 D97i status phase=2 ... primary=1 ... reads=1 ... gate=7
 ```
 
+### 结论 10：对照 ios-27.2-on-xiaomi15ultra（同 SM8750/Mav25）修正激活指示 TLV
+
+参考开源项目 <https://github.com/Chiron525/ios-27.2-on-xiaomi15ultra>
+（Xiaomi 15 Ultra / SM8750 / iOS 27.2，蜂窝与双卡在其真机上已跑通）。
+它的内核态桥接 `package/qcom-baseband/baseband/` 就是 Mav25 版本，
+`coachz_bb_data.h` / `coachz_bb_mav25.h` 把 Apple 侧语义写得很明确：
+
+- `TLV 0x01` ActivationState：0=kActivated；
+- `TLV 0x4f` legacy 服务预配：2=kProvisioned；
+- `TLV 0x50/0x51` 每槽卡预配：**线值 3 → kProvisioned，线值 2 → kNotProvisioned**
+  ——与我们结论 1 的判断一致；
+- `TLV 0x56/0x57` Slot1/2 accepted：非零即接受；slot 1 不被接受时 CommCenter 每次
+  激活查询都会打 “Baseband activation result is unexpected!” 和
+  “BB activated, but there is no SIM”；
+- `TLV 0x42` 必须带 slot 1 ICCID（10 字节，reading-order BCD 补 F），否则同样是
+  “BB activated, but there is no SIM”；`0x43` 是 IMSI（8 字节），`0x46/0x47` 是 slot 2；
+- 它的 `cbm_activation()` 还会发 **`0x53=1`、`0x54=1`、`0x58=0`、`0x59=0`、`0x63=0`、
+  `0x64=0`**，并不发 `0x52`。
+
+此前 V97l 把 `0x53/0x54/0x58/0x59/0x63/0x64` 当成「iPadOS 17 桥遗留」删掉了，
+但同一套 CommCenter 在 iOS 27.2 上仍按 mutable TLV 解析这些字段，缺 `0x53/0x54`
+就会被按「未接受」处理。本轮据此改 `versions/dada-port97l/hakios_bb_qmux.c`：
+去掉 `0x52`，补回 `0x53=1`、`0x54=1`、`0x58/0x59/0x63/0x64=0`，
+其余（`0x01=0`、`0x4f=2`、`0x50=3`、`0x56/0x57=1`、`0x42/0x43`、`0x51/0x46/0x47`）不变；
+TLV 缓冲 96 字节仍然够（双卡全量 84 字节）。
+
+宿主测试（`test97l.c`）已同步断言并通过：
+
+```
+PASS V97l activation indication (accepted 0x53/0x54, card provisioned wire 3, ICCID/IMSI gated)
+PASS both channels: preserve subscription, local attach, 33 COEX cases, 96 pure/mixed/malformed NAS extension cases each, response routing, DMS passthrough
+```
+
+**尚未生效**：改动只在源码里，需要按 `docs/XNU-LINUX-BUILD.md` 重编 + 宿主重链内核，
+再用 `root-new5` 打包上机，才会真正发出新的激活指示。
+
 ### 下一步
 
-1. 现场复测取画面：在返回前用 `fastboot oem log` 无法拿到 100 s 之后的日志
+1. 重编内核并重链（`xnu-build.sh -j6 build` + `tools/host-relink-kernel.sh`），
+   用 `root-new5` 重打包 poster 盘，上机看 `bsp_b00c_ind`、`uim_0020` 与是否出现运营商。
+2. 现场复测取画面：在返回前用 `fastboot oem log` 无法拿到 100 s 之后的日志
    （loader 日志缓冲 1.5 MB 会先写满），要取界面画面仍需
    `rec_secs/rec_start` + `loader_return_after` 组合，返回后立刻
    `fastboot oem recording` + `get_staged`，再用 `tools/recording.py` 解帧看状态栏。
-2. 若界面仍显示「无 SIM」，再确认 CommCenter 是否发出 BSP `0xB00C` ActivationRegister
-   （`bsp_b00c_ind` 目前没有周期打印，需要在 `bb_format_stats` 里补一行，重编内核后复测）。
 3. 未上机看到运营商前不要把 `cellular_*`、`device_tested`、`release_ready` 置真；
    `dada97i-daily.bin` 仍为旧盘，需要时可同样用 `root-new5` + 重编内核重做。
 
