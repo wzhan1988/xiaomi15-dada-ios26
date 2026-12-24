@@ -62,6 +62,7 @@ int main(void){
   uint16_t tl, vl;
   const uint8_t *v;
   hakios_bb_qmux_init(&aq);
+  __atomic_store_n(&g_bb_radio_obs.uim_pres_mask, 0U, __ATOMIC_RELEASE);
   aq.act_registered=1U;aq.act_cid=0x21;
   assert(hakios_bb_qmux_build_activation_ind(&aq,ind,sizeof ind)>0);
   assert(ind[6]==HAKIOS_BB_QMI_FLAG_IND&&bb_rd16(ind+9)==0xB00CU&&ind[4]==HAKIOS_BB_SVC_BSP);
@@ -101,6 +102,21 @@ int main(void){
   memcpy(aq.imsi_bcd[1],imsi,8);aq.imsi_valid_mask=3U;
   assert(hakios_bb_qmux_build_activation_ind(&aq,ind,sizeof ind)>0);
   tl=bb_rd16(ind+11);v=qmi_tlv_find(ind+13,tl,0x47U,&vl);assert(v&&vl==8U&&!memcmp(v,imsi,8));
+  /* Ultra cbm_activation: 0x43 is sent whenever slot1 IMSI is known, even without ICCID. */
+  aq.iccid_valid_mask=0U;aq.imsi_valid_mask=1U;
+  assert(hakios_bb_qmux_build_activation_ind(&aq,ind,sizeof ind)>0);
+  tl=bb_rd16(ind+11);
+  assert(qmi_tlv_find(ind+13,tl,0x42U,&vl)==NULL);
+  v=qmi_tlv_find(ind+13,tl,0x43U,&vl);assert(v&&vl==8U&&!memcmp(v,imsi,8));
+  assert(qmi_tlv_find(ind+13,tl,0x51U,&vl)==NULL);
+  /* Ultra cbm_activation: 0x51 is sent when slot2 is present in the UIM CardStatus mask. */
+  aq.iccid_valid_mask=0U;aq.imsi_valid_mask=0U;
+  __atomic_store_n(&g_bb_radio_obs.uim_pres_mask, 2U, __ATOMIC_RELEASE);
+  assert(hakios_bb_qmux_build_activation_ind(&aq,ind,sizeof ind)>0);
+  tl=bb_rd16(ind+11);
+  v=qmi_tlv_find(ind+13,tl,0x51U,&vl);assert(v&&vl==1U&&v[0]==3U);
+  assert(qmi_tlv_find(ind+13,tl,0x46U,&vl)==NULL&&qmi_tlv_find(ind+13,tl,0x47U,&vl)==NULL);
+  __atomic_store_n(&g_bb_radio_obs.uim_pres_mask, 0U, __ATOMIC_RELEASE);
   puts("PASS V97l activation indication (accepted 0x53/0x54, card provisioned wire 3, ICCID/IMSI gated)");
  }
 

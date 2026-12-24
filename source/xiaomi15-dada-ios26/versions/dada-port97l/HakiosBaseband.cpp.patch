@@ -1,0 +1,67 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -3278,6 +3278,7 @@
+ 	uint32_t rx[HAKIOS_BB_BKT_COUNT];
+ 	uint32_t er[HAKIOS_BB_BKT_COUNT];
+ 	uint32_t act, id_c, id_m, b001, b00c, a000, u20_1, u20_2, u6e;
++	uint32_t breq, u20_bad, cap_ok, cap_fail, cap_iccid, cap_imsi;
+ 	uint32_t wda20_ok, wda20_er, wdsa2_ok, wdsa2_er, wds20_ok, wds20_er, wds2d_ok, wds2d_er;
+ 	uint32_t nas24, nas4d, nas1007, nasa1, nase4, nas_bc, nas_e03, nas_vp, wms20, dms2d, dad5561;
+ 	uint32_t a1_pt, a1_ok, a1_er, e4_nat, e4_syn, e6_pt, n4b_tx;
+@@ -3296,6 +3297,12 @@
+ 	a000 = g_bb->qmux.bsp_files_acked;
+ 	u20_1 = g_bb->qmux.uim_0020_s1;
+ 	u20_2 = g_bb->qmux.uim_0020_s2;
++	breq = g_bb->qmux.bsp_b00c_req;
++	u20_bad = g_bb->qmux.uim_0020_bad;
++	cap_ok = g_bb->qmux.uim_cap_ok;
++	cap_fail = g_bb->qmux.uim_cap_fail;
++	cap_iccid = g_bb->qmux.uim_cap_iccid;
++	cap_imsi = g_bb->qmux.uim_cap_imsi;
+ 	u6e = g_bb->qmux.uim_006e_mapped;
+ 	wda20_ok = g_bb->qmux.wda_0020_ok;
+ 	wda20_er = g_bb->qmux.wda_0020_err;
+@@ -3344,7 +3351,7 @@
+ 	int n = snprintf(out, cap,
+ 	    "svc(wds=%u/%u/%u dms=%u/%u/%u nas=%u/%u/%u qos=%u/%u/%u wms=%u/%u/%u voi=%u/%u/%u "
+ 	    "uim=%u/%u/%u wda=%u/%u/%u pdc=%u/%u/%u dsd=%u/%u/%u bsp=%u/%u/%u vin=%u/%u/%u oth=%u/%u/%u) "
+-	    "ms(act=%u id=0x%x/0x%x b001=%u b00c=%u a000=%u u20=%u/%u u6e=%u "
++	    "ms(act=%u id=0x%x/0x%x b001=%u b00c=%u/%u a000=%u u20=%u/%u/%u cap=%u/%u/%u/%u u6e=%u "
+ 	    "wda20=%u/%u wdsa2=%u/%u wds20=%u/%u wds2d=%u/%u nas24=%u nas4d=%u dms2d=%u app=%u/%u dad5561=%u) "
+ 	    "ims(1007=%u,a1=%u,e4=%u) wms20=%u nasmux(bind=%u,e03=%u,v=%u) "
+ 	    "a1pt(tx=%u,ok=%u,er=%u,e4n=%u,e4s=%u,e6=%u,4b=%u) "
+@@ -3363,7 +3370,8 @@
+ 	    tx[HAKIOS_BB_BKT_BSP], rx[HAKIOS_BB_BKT_BSP], er[HAKIOS_BB_BKT_BSP],
+ 	    tx[HAKIOS_BB_BKT_VINYL], rx[HAKIOS_BB_BKT_VINYL], er[HAKIOS_BB_BKT_VINYL],
+ 	    tx[HAKIOS_BB_BKT_OTHER], rx[HAKIOS_BB_BKT_OTHER], er[HAKIOS_BB_BKT_OTHER],
+-	    act, id_c, id_m, b001, b00c, a000, u20_1, u20_2, u6e,
++	    act, id_c, id_m, b001, b00c, breq, a000, u20_1, u20_2, u20_bad,
++	    cap_ok, cap_fail, cap_iccid, cap_imsi, u6e,
+ 	    wda20_ok, wda20_er, wdsa2_ok, wdsa2_er, wds20_ok, wds20_er, wds2d_ok, wds2d_er,
+ 	    nas24, nas4d, dms2d, app_uc, app_calls, dad5561,
+ 	    nas1007, nasa1, nase4, wms20, nas_bc, nas_e03, nas_vp,
+@@ -4047,6 +4055,13 @@
+ 	unsigned incoming = q->frames_in, outgoing = q->frames_out, dropped = q->frames_dropped;
+ 	unsigned hellos = g_bb->d97d_hellos, retries = g_bb->d97d_reopens, pops = g_bb->d97d_pops;
+ 	unsigned last = g_bb->sahara.last_cmd, owned = q->owner ? 1U : 0U;
++	unsigned act_reg = g_bb->qmux.act_registered, act_ch = g_bb->qmux.act_channel;
++	unsigned b00c_req = g_bb->qmux.bsp_b00c_req, b00c_ind = g_bb->qmux.bsp_b00c_ind;
++	unsigned iccid_m = g_bb->qmux.iccid_valid_mask, imsi_m = g_bb->qmux.imsi_valid_mask;
++	unsigned u20_1 = g_bb->qmux.uim_0020_s1, u20_2 = g_bb->qmux.uim_0020_s2;
++	unsigned u20_bad = g_bb->qmux.uim_0020_bad;
++	unsigned cap_ok = g_bb->qmux.uim_cap_ok, cap_fail = g_bb->qmux.uim_cap_fail;
++	unsigned cap_iccid = g_bb->qmux.uim_cap_iccid, cap_imsi = g_bb->qmux.uim_cap_imsi;
+ 	IOLockUnlock(g_bb->lock);
+ 	snprintf(line, sizeof(line), "D97h policy phase=%u prov=%u slot=%u dds=%u attach=%u coex=%u nas_local=%u nas_route=%u reset=%u map=%u\n",
+ 	    phase, policy[0], policy[1], policy[2], policy[3], policy[4], policy[5], policy[6], policy[7], policy[8]);
+@@ -4081,6 +4096,10 @@
+ 	    __atomic_load_n(&g_bb->log_iface_open_mask, __ATOMIC_RELAXED),
+ 	    __atomic_load_n(&g_bb->log_bb_reset, __ATOMIC_RELAXED), image, sahara);
+ 	loader_log_line(line);
++	snprintf(line, sizeof(line), "D96k radio phase=%u act=%u/%u b00c=%u/%u id=0x%x/0x%x u20=%u/%u/%u cap=%u/%u/%u/%u\n",
++	    phase, act_reg, act_ch, b00c_req, b00c_ind, iccid_m, imsi_m, u20_1, u20_2, u20_bad,
++	    cap_ok, cap_fail, cap_iccid, cap_imsi);
++	loader_log_line(line);
+ }
+ 
+ extern "C" void

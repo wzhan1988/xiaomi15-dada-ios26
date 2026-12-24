@@ -1838,7 +1838,7 @@ qmux_radio_parse_uim_cards_block(const uint8_t *v, uint16_t vl, uint32_t start_o
 			return false;
 		}
 		off += 6U;
-		if (c < HAKIOS_BB_SIM_SLOTS && cstate == 1U) {
+		if (c < HAKIOS_BB_SIM_SLOTS && cstate == 1U && v[off + 4U] == 0U) {
 			pres_mask |= (1U << c);
 		}
 		for (uint8_t a = 0U; a < napps; a++) {
@@ -1866,6 +1866,18 @@ qmux_radio_parse_uim_cards_block(const uint8_t *v, uint16_t vl, uint32_t start_o
 	*pres_out = pres_mask;
 	*ready_out = ready_mask;
 	return true;
+}
+
+static bool
+qmux_uim_slot_flag_ok(const uint8_t *v, uint16_t vl, uint32_t slot, uint8_t expected)
+{
+	if (v == NULL) {
+		return true;
+	}
+	if (vl < 1U || v[0] > 5U || vl != 1U + (uint16_t)v[0]) {
+		return false;
+	}
+	return slot >= (uint32_t)v[0] || v[slot + 1U] == expected;
 }
 
 static void
@@ -1955,6 +1967,14 @@ qmux_radio_observe_uim(uint8_t flags, uint16_t msg_id, const uint8_t *tlvs, uint
 		}
 		if (!parsed) {
 			return;
+		}
+		uint16_t valid_len = 0U;
+		const uint8_t *valid = qmi_tlv_find(tlvs, tlv_len, is_ind ? 0x11U : 0x12U, &valid_len);
+		for (uint32_t s = 0U; s < HAKIOS_BB_SIM_SLOTS; s++) {
+			if (!qmux_uim_slot_flag_ok(valid, valid_len, s, 1U)) {
+				pres_mask &= ~(1U << s);
+				ready_mask &= ~(1U << s);
+			}
 		}
 		__atomic_store_n(&g_bb_radio_obs.uim_slots, slots, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_bb_radio_obs.uim_pres_mask, pres_mask, __ATOMIC_RELEASE);
@@ -3427,6 +3447,7 @@ hakios_bb_qmux_build_activation_ind(const struct hakios_bb_qmux *q, uint8_t *out
 	uint8_t yes = 1U;               /* Slot 1/2 accepted by the SIM lock */
 	uint8_t accepted = 1U;          /* 0x53 / 0x54 accepted */
 	uint8_t zero = 0U;              /* 0x58 / 0x59 / 0x63 / 0x64 */
+	uint8_t slot_mask = (uint8_t)__atomic_load_n(&g_bb_radio_obs.uim_pres_mask, __ATOMIC_ACQUIRE);
 
 	if (q == NULL || q->act_registered == 0U || out == NULL) {
 		return 0U;
@@ -3436,28 +3457,31 @@ hakios_bb_qmux_build_activation_ind(const struct hakios_bb_qmux *q, uint8_t *out
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x50U, &card_prov, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x56U, &yes, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x57U, &yes, 1U);
+	if ((q->iccid_valid_mask & 0x01U) != 0U) {
+		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x42U,
+		    q->iccid_bcd[0], HAKIOS_BB_ICCID_BCD_LEN);
+	}
+	if ((q->imsi_valid_mask & 0x01U) != 0U) {
+		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x43U,
+		    q->imsi_bcd[0], HAKIOS_BB_IMSI_BCD_LEN);
+	}
+	if ((slot_mask & 0x02U) != 0U || (q->iccid_valid_mask & 0x02U) != 0U ||
+	    (q->imsi_valid_mask & 0x02U) != 0U) {
+		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x51U, &card_prov, 1U);
+	}
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x53U, &accepted, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x54U, &accepted, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x58U, &zero, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x59U, &zero, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x63U, &zero, 1U);
 	w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x64U, &zero, 1U);
-	if ((q->iccid_valid_mask & 0x01U) != 0U) {
-		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x42U,
-		    q->iccid_bcd[0], HAKIOS_BB_ICCID_BCD_LEN);
-		if ((q->imsi_valid_mask & 0x01U) != 0U) {
-			w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x43U,
-			    q->imsi_bcd[0], HAKIOS_BB_IMSI_BCD_LEN);
-		}
-	}
 	if ((q->iccid_valid_mask & 0x02U) != 0U) {
-		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x51U, &card_prov, 1U);
 		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x46U,
 		    q->iccid_bcd[1], HAKIOS_BB_ICCID_BCD_LEN);
-		if ((q->imsi_valid_mask & 0x02U) != 0U) {
-			w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x47U,
-			    q->imsi_bcd[1], HAKIOS_BB_IMSI_BCD_LEN);
-		}
+	}
+	if ((q->imsi_valid_mask & 0x02U) != 0U) {
+		w += qmi_tlv_put(tlvs + w, (uint32_t)sizeof(tlvs) - w, 0x47U,
+		    q->imsi_bcd[1], HAKIOS_BB_IMSI_BCD_LEN);
 	}
 	uint32_t built = qmux_build_sdu_frame(HAKIOS_BB_QMI_FLAG_IND, 0U, 0xB00CU,
 	    HAKIOS_BB_SVC_BSP, q->act_cid, 0U, tlvs, w, out, room);
@@ -3803,6 +3827,7 @@ qmux_handle_local_service(struct hakios_bb_qmux *q, uint32_t channel,
 			break;
 		}
 		case 0xB00CU: { /* ActivationRegister: RESP SUCCESS + immediate Activated IND */
+			q->bsp_b00c_req++;
 			q->act_registered = 1U;
 			q->act_channel = (uint8_t)channel;
 			q->act_cid = cid;
@@ -4269,6 +4294,7 @@ uim_note_read_transparent(struct hakios_bb_qmux *q, uint8_t cid, uint16_t txn,
 	}
 	uint16_t ef_id = bb_rd16(v);
 	if (ef_id != 0x2FE2U && ef_id != 0x6F07U) {
+		q->uim_0020_bad++;
 		return;
 	}
 	uint32_t idx = (uint32_t)q->uim_pending_head & 7U;
@@ -4302,21 +4328,28 @@ uim_capture_read_resp(struct hakios_bb_qmux *q, uint8_t cid, const uint8_t *sdu,
 			break;
 		}
 	}
-	if (ef_id == 0U || sim_slot >= HAKIOS_BB_SIM_SLOTS) {
+	if (ef_id == 0U) {
+		return false;
+	}
+	if (sim_slot >= HAKIOS_BB_SIM_SLOTS) {
+		q->uim_cap_fail++;
 		return false;
 	}
 	const uint8_t *tlvs = sdu + HAKIOS_BB_QMI_SDU_HDR_LEN;
 	uint16_t rl = 0U, cl = 0U;
 	const uint8_t *rv = qmi_tlv_find(tlvs, tlv_len, 0x02U, &rl);
 	if (rv == NULL || rl < 4U || bb_rd16(rv) != 0U) {
+		q->uim_cap_fail++;
 		return false;
 	}
 	const uint8_t *cv = qmi_tlv_find(tlvs, tlv_len, 0x11U, &cl);
 	if (cv == NULL || cl < 2U) {
+		q->uim_cap_fail++;
 		return false;
 	}
 	uint16_t content_len = bb_rd16(cv);
 	if ((uint32_t)content_len != (uint32_t)cl - 2U) {
+		q->uim_cap_fail++;
 		return false;
 	}
 	uint8_t bit = (uint8_t)(1U << sim_slot);
@@ -4329,7 +4362,11 @@ uim_capture_read_resp(struct hakios_bb_qmux *q, uint8_t cid, const uint8_t *sdu,
 			    (memcmp(q->iccid_bcd[sim_slot], bcd, sizeof(bcd)) != 0);
 			memcpy(q->iccid_bcd[sim_slot], bcd, sizeof(bcd));
 			q->iccid_valid_mask |= bit;
+			q->uim_cap_ok++;
+			q->uim_cap_iccid++;
 			qmux_radio_observe_uim_ef_ready(sim_slot, false);
+		} else {
+			q->uim_cap_fail++;
 		}
 		qmux_secure_zero(bcd, sizeof(bcd));
 		return changed;
@@ -4342,7 +4379,11 @@ uim_capture_read_resp(struct hakios_bb_qmux *q, uint8_t cid, const uint8_t *sdu,
 			    (memcmp(q->imsi_bcd[sim_slot], bcd, sizeof(bcd)) != 0);
 			memcpy(q->imsi_bcd[sim_slot], bcd, sizeof(bcd));
 			q->imsi_valid_mask |= bit;
+			q->uim_cap_ok++;
+			q->uim_cap_imsi++;
 			qmux_radio_observe_uim_ef_ready(sim_slot, true);
+		} else {
+			q->uim_cap_fail++;
 		}
 		qmux_secure_zero(bcd, sizeof(bcd));
 		return changed;
