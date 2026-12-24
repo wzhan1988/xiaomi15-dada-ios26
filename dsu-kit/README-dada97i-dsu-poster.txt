@@ -17,11 +17,14 @@ ios-27.2-on-xiaomi15ultra 修正：补 0x53/0x54=1、0x58/0x59/0x63/0x64=0，去
 2026-12-24 21:36 更新：内核换为 v97l4（见文末「信号与闪屏修复」），根盘换成
 root-new6（含激活 hook 的新 libredwood26.dylib），cmdline 仍 897 字节仅刷新 epoch。
 
+2026-12-25 07:36 更新：内核换为 v97l6（见文末「基带 MPSS 启动健壮化」），
+根盘不变，cmdline 不变（仅刷新 epoch）。
+
 文件信息
 --------
   文件名   dsu-kit/dada97i-dsu-poster.bin
-  大小     232,152,056 字节
-  SHA-256  33b07afbb96456b15e43e8c1d7c29f6eabb27ab32a363d40c9734f4788360bb6
+  大小     232,152,984 字节
+  SHA-256  f850c69f90e8927615db81d66fedb7884254aa1bf8fc9ef730c360ef6296c503
 
 与 dada97i-dsu-varfix.bin 的差异
 --------------------------------
@@ -209,9 +212,43 @@ test18 上机（v97l5 + root-new6，poster 同参数，无 cpus=1/自动返回�
   - 全部 zero-copy，surface 1 与 surface 3 交替；ddpu: 5121 frames flipped
   (5121 zero-copy, 2 not taken within 40 ms)；panel_busy= 0 次；约 108~120 fps。
 
-当前交付 poster 盘（232,152,088 字节，SHA-256
+当时的交付 poster 盘（232,152,088 字节，SHA-256
 a1e8d62534d46a4c1ef91ce488576c0e328e00fd1ee83bc79bd4192c7ad0fedc）：
 内核 v97l5（0906725d…）+ root-new6.apfs + 897 字节 cmdline（仅刷新 epoch）。
+该盘已被文末「基带 MPSS 启动健壮化（v97l6）」的交付盘取代。
 
 未验证项：仍未做人手上滑/控制中心人工交互录屏；在人工确认前不要把本镜像
 标记为 release_ready。
+
+基带 MPSS 启动健壮化（2026-12-25，v97l6）
+----------------------------------------
+背景：v97l5 偶发/经常不识别 SIM、无信号；失败 boot 的内核日志停在
+`boot #N MPSS READY timeout (crash="(none)")`（modem 从未创建 SMP2P item 435，
+无 rmtfs/EFS/注册/SIM 日志）。2026-12-25 05:46 后连续 20+ 轮 Android→loader→poster
+（含 ipa=1/ipa=0 交替 12 轮、冷机 24.6°C 到电池 40°C/cpu 83°C）全部成功、0 次超时，
+偶发失败未能复现，根因未定位。
+
+内核 v97l6（19,245,984 字节，SHA-256
+42b486b936c0b95400003c581148a5c4c984d6a54bef6343b827516eeb56239b；
+补丁 versions/dada-port97l/modem_mpss_ready_fix.patch，对应
+bsd/dev/hakios_nx789j_modem.c）：
+  1. pre-quiesce 仅在本内核仍标记对应 PAS 活跃时才轮询 -3145800；PAS 空闲时一次返回
+     （每个新 boot 少等 10 秒）。
+  2. 首次（attempt #0）SMP2P READY 等待由 10 秒放宽到 20 秒，避免慢启动被超时关断误杀。
+  3. READY 超时后在同一个 boot 内完整 teardown 并重试，最多 2 次（不受 mpss_ssr_max=0 影响）。
+  4. READY 超时时只读打印 SMP2P out(428) 的 master-kernel/ipa 值与 MSS(0x04080000)
+     寄存器前 0x60 字节，供复发时定位。
+  5. 加载后读回 carveout FNV-1a（pre-zero/post-load，仅日志）。
+
+上机验证（测试盘 /private/tmp/poster-m1fix3.bin，即本 poster 盘同一内核与根盘，
+cmdline 仅 epoch 不同）：5 轮（m3-1..m3-5）全部 SUCCESS——
+  boot #0 PAS pre-quiesce: modem rc=-3145800(retries=0) dtb rc=-3145800(retries=0)
+  MPSS READY in 586 / 585 / 605 / 601 / 678 ms
+  D96h directory ready count=8 mask=0x3f；rmtfs OPEN modem_fs1/fs2；
+  EFS golden fsg locked read-only post-boot；
+  M3 baseband bridge -> modem_ready=1（dms/nas/uim/wds/wda/dpm/ipa_rdy 全 1）
+  D96i net reg=2 cs=2 ps=2 rat=8（m3-2 rat=0 属既有轮询顺序）
+  D96i sim card0=1 usim0=7 primary=7（m3-2 首轮 usim0=1 primary=-1 后由 D97i fresh read 修正）
+
+局限：失败未复现，本次属「减少误杀 + 自动重试 + 复发诊断」的健壮化，不保证根除；
+若复发，用新增 timeout diag 行继续定位。未把本镜像标记为 device_tested / release_ready / complete。
