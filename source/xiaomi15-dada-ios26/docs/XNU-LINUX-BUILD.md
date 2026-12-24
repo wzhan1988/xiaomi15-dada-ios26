@@ -146,14 +146,82 @@ SHA `4437f85d61605ee5b29a1ab93d4520b4a66ee02b712237e7cfbdf268cb5a2474`）。
 `bsd/skywalk/nexus/nexus_kern.c:nxdom_prov_ext_init`）。注意本轮加了 `cpus=1`，与上次 `cpus=8`
 不同，判断修复是否只靠源码改动前需保持参数一致复测。
 
+### 重编内核第三次上机（2026-12-24 13:36，定位到 ld64 链接缺陷）
+
+先解释上一轮「日志停在 `nxdom_prov_ext_init`」：并不是死机。loader 在设备上没有名为
+`logdump` 的分区（`find_log_partition` 返回 NULL），`write_logs` 走的是把内核日志用
+`put_char` 回显进 loader 自己 `log_buf[32768]` 的分支，所以内核返回后的日志在 32,767 字节处
+被截断（正好停在第二个 `nxdom_prov_ext_init`，即 `com.apple.headless`）；而运行中 `oem log`
+是直接读内核环形缓冲的 live 日志，不受此限。为此在内核 `osfmk/arm64/loader_return.c` 的
+`loader_jump` 加了 boot-arg `loader_log_tail=<bytes>`：返回时只把日志最后 N 字节交给 loader
+（`N` 取 23000 可让 loader log+分隔符+内核日志完整放进 32,768 字节）。
+
+在 `bsd/skywalk/nexus/nexus_kern.c`（`nxdpi_init` 前后）、`bsd/kern/bsd_init.c`
+（`ether_family_init` 之后每个 `*_init()` 前后）加打印后，以 VM 内 `xnu-build.sh build` 重编为
+`rebuilt-kernel-stripped4`（19,246,400 字节），打包 `/private/tmp/dada97i-rebuilt-src-test4.bin`
+（cmdline 追加 `cpus=1 loader_return_after=120 loader_log_tail=23000`）上机：
+
+- 所有后续初始化都正常返回并走到 `bsd_init: vfs_mountroot`、`load_init_program: attempting to
+  load /usr/appleinternal/sbin/launchd.development`（约 67.8 s）；
+- 随即 panic：`Kernel data abort. at pc 0xfffffff007480edc, lr ...`，`far: 0x4000`；
+  用 unstripped 内核 + `atos` 符号化为 `_bcopyout + 192 ← copyout + 200 ←
+  load_init_program_at_path + 84`——就是给 launchd 路径字符串做 `copyout(path, 0x4000, len)`
+  时写未映射的用户页。
+- 正常情况下 `copyout` 构造故障应经 `osfmk/arm64/sleh.c:find_copyio_recovery_entry()` 查
+  `__TEXT,__copyio_vectors`（`copyio_recover_table`）恢复返回 `EFAULT`，不应 panic。
+  对比作者交付内核（`dsu-kit/dada97i-dsu-varfix.bin` 内 kernel），该表 10×24 字节是正常的
+  相对偏移（如 0x2b9367…）；重编内核的表值是 `0xff92d1406` 之类垃圾（且恰好等于正确值加常数
+  `0xff9008000`）。
+- 最小复现：`clang -target arm64e -mkernel` 汇编 `.quad L1 - _copyio_recover_table`，用 theos
+  工具链的 cctools-port `ld64-609` 加 `-pie -image_base 0xfffffff007004000 -rename_section
+  __TEXT __text __TEXT_EXEC __text` 链接，表值就变错；换 macOS 宿主自带的 `ld` 链接同样的目标
+  文件则正确。结论：**cctools-port ld64-609 在跨段（`__TEXT` ↔ `__TEXT_EXEC`）符号差值重定位上
+  有缺陷**，与源码和编译器无关；此前三轮「挂起/缓慢」的元凶也是这张表失效导致 copyin/copyout
+  故障处理异常。
+
+### 宿主重链接修复（2026-12-24 13:52，稳定进桌面）
+
+把 VM 编好的目标文件复制到宿主可读的外置卷，用 macOS 的 `ld` 重新做最后一步链接：
+
+```sh
+source/xiaomi15-dada-ios26/tools/host-relink-kernel.sh /private/tmp/rebuilt-kernel-host4
+```
+
+脚本会 `colima ssh` 把 `BUILD/obj/DEVELOPMENT_ARM64_BCM2837` 的对象、`link.filelist`、
+`linkarguments/linkarchives`、SDK 里的 `libfirehose_kernel.a`/`libpthread_kext.a` 和 `ath12k.o`
+同步到 `/Volumes/BB2DROID/ios26-build/hostlink`，重写路径后用 `xcrun clang++`（Apple ld）
+按 XNU 的链接参数链接，再 `xcrun strip -S`。产出 19,245,008 字节
+（SHA-256 `578405c1e88ed820188322c882eac68f9ca893bf4811c698381fdd4c3f35cd8f`），
+`__TEXT,__copyio_vectors` 表值恢复正常（第 7 条 `_bcopyout` 区间 0x2d5bd6..0x2d5cae → 恢复点
+`copyio_error` 0x2d59ee）。
+
+上机验证（`fastboot boot dada92-usb.img` → `oem dsu` → `stage` → `oem run`）：
+
+- **test5**（cmdline 追加 `cpus=1 loader_return_after=120 loader_log_tail=23000`）：
+  `logs/run-rebuilt-src6/live1..16.log`。约 34 s 起 live 日志出现 launchd/xpcproxy/cfprefsd/
+  backboardd/wifid 用户态日志；120 s 定时返回前 SpringBoard 已启动，`MiniIOMobileFramebuffer`
+  报告 5000 ms 内 267 帧（约 53 fps），`ath12k stage 6 scans 1, networks seen 10`；
+  无 panic。120 s 到点后按 boot-arg 返回 loader。
+- **test6**（只追加 `cpus=1`，不设 `loader_return_after`）：`logs/run-rebuilt-src7/live1..24.log`。
+  约 60 s 起用户态拉起，之后连续 3.5 分钟以上日志持续更新（SpringBoard 1721 次、帧率
+  45–53 fps、`DADA_SCANOUT_ROWS` 持续写入、Wi‑Fi 扫描持续），无 panic/无返回，系统稳定停留
+  在桌面；随后 `fastboot -s xnuloader reboot` 回 Android（电量 81%、电池 30 °C）。
+
+结论：**从 `current/` 源码重编的 arm64e 内核已能稳定启动 iOS 并进入 SpringBoard 桌面**，
+前提是最后一步链接改用 macOS 宿主 `ld`（脚本已入库）。本轮加入的调试打印
+（`dlil.c`、`mld6.c`、`debug.c`、`nexus_kern.c`、`bsd_init.c`、`loader_return.c`、`BCM2837.h`）
+在 `/Volumes/BB2DROID/ios26-build/xnu-dada-v97i` 源码树里，尚未整理成仓库补丁；
+`cpus=1` 是否仍必要（上轮 `cpus=8` 挂起是否也源于同一张表）待用宿主链接内核复测。
+
 ## 6. 后续
 
-1. 已能加载到 `bsd_init` 且越过 `mld_domifattach`，当前卡在 `ether_family_init` 的
-   `nxdom_prov_ext_init`（com.apple.feth）；先在 `nxdom_prov_ext_init` 前后加精确打印、核对
-   `com.apple.feth` 的 `nxdpi_init` 符号/回调来源，再决定是否仍需 `cpus=1`。未上机通过前不得把
-   `status.json` 的 `device_tested`、`release_ready` 标成 true。
+1. 重编内核已能稳定进桌面（`cpus=1`，宿主 `ld` 链接）。下一步：把 V97k 诊断确认的蜂窝缺口
+   （`hakios_ipa_boot_init` 未被调用、`pdp_ip` 地址/路由配置缺失）编进源码并在真机复测；
+   同时用 `cpus=8` 复测确认 SMP 是否也已正常。
 2. 若要让 `config_all`/kext 符号集也通过，需要给 iig 替身补齐全量 DriverKit 方法实现，
    或在 macOS 上用真 `iig` 生成 `.iig.cpp`。
-3. 蜂窝数据通路当前卡在 CommCenter 未发 WDS `0x0020 Start Network`（见
-   `versions/dada-port97k/report.md`）。有了源码构建环境后，可直接把新的 WDS/QMI 诊断或修复
-   编进内核，而不是继续在二进制里找 NOP 空间。
+3. 蜂窝数据通路：V97k5~k10 已用 `net_test` 的 smoke 步（`sysctl hw.nx789j_ipa_smoke=1`）把
+   内核独立 WDS/IPA 状态机走通到 IPv4 会话 UP（见 `versions/dada-port97k/report.md` 与
+   `.workbuddy/memory/2026-12-24.md`），剩余是内核侧创建 `pdp_ip` 接口并配置地址/路由，以及
+   `mobileactivationd`/CommCenter 的激活判定问题（V97k 结论）。有了可用的源码内核，这些修复
+   可直接改源码重编验证。
