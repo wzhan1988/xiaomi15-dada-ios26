@@ -40,9 +40,65 @@ PASS both channels: preserve subscription, local attach, 33 COEX cases, 96 pure/
 断言覆盖：`0x50=3`、遗留 TLV 不存在、无身份时不发 `0x42/0x43`、仅 ICCID 时不发 `0x43`、
 双卡时 `0x51=3` + `0x46/0x47` 字节一致。
 
-## 待办
+## 上机实测（2026-12-24 16:08–16:32，payload `/private/tmp/dada97l-sim-test3.bin`）
 
-- 用 Colima Linux 构建环境把本文件替换进 `xnu-dada-v97i`，重编内核 + 宿主 ld 重链；
-- 打包带蜂窝参数（`bb=1 bb_uim_prov=1 bb_efs=1 bb_ipa=1 dada_cc=1 dada_slot=1 mpss_probe=5`）
-  的 poster 盘上机，抓 `D96i sim`/`D97i status` 与 CommCenter 日志，确认不再出现 “no SIM”；
-- 未上机确认前，`cellular_*` 状态保持 false。
+镜像 = 重链内核（`/private/tmp/rebuilt-kernel-v97l`，19,244,992 B，
+SHA `68a0d3800b2bd6d125d6e88bea9b9f94558ce420a8dcae1a3e7784b1a7247fd1`）+ poster 盘 RAM 盘
+（`/private/tmp/root-new3.apfs`）+ 蜂窝 cmdline。日志 `logs/run-v97l-sim/`。
+
+### 结论 1：蜂窝盘必须带完整 modem profile
+
+`mpss_m1_run()` 在桥接 + `bb_uim_prov=1` 时只接受一种组合（`hakios_nx789j_modem.c` 14407）：
+
+```
+mpss_probe=5  且  mpss_keep=0  mpss_ssr_max=0  mpss_probe_timeout=60  bb_ipa=1
+```
+
+缺一个就打印 `D97i invalid profile` 并在碰硬件前返回——这正是现役 poster / sim 盘
+「完全没有蜂窝」的直接原因（此前打包只加了 `bb=1 bb_uim_prov=1 bb_efs=1 dada_slot=1
+dada_cc=1 mpss_probe=5`）。
+
+### 结论 2：boot-args 只剩约 940 字节
+
+内核把 `debug=0x8 lowdma=… ufs_shared_pa=…`（约 76 字节）拼在 loader cmdline 前面，
+整个 boot-args 缓冲 1024 字节。cmdline 写 954 字节时，尾部 `bb_ipa=1`、
+`loader_return_after=…`、`rec_*` 被静默截断（launchd 打印的 boot-args 停在
+`mpss_ssr_max=0`），于是 modem profile 又失效、运行也不会按时结束。
+现用 cmdline 937 字节（去掉默认值的 `dadagpu_bin=0xe8`、`dadahaptic=1`）。
+
+### 结论 3：modem 能起，但被 EFS 校验拦下
+
+补齐 profile 后重链内核上机：
+
+```
+mpss-m1: === START M1 RESIDENT MPSS MODE (mode=5, keep=0, timeout=60s, ssr_max=0,
+         bb_uim_prov=1, bb=1, bb_ipa=1, bb_ims_q=1, ZERO LUN5 writes) ===
+mpss-l1: [1/5] … PASS   [2/5] … PASS (ok=44 fail=0 …)
+D96f live preflight passed
+bb_efs: LUN5 RO snapshot ready (4 parts, 25600 KiB RAM shadow, sha256 recorded)
+bb_efs: VERIFY SHA-256 MISMATCH on modemst1 (lba 256..2303, 8388608 bytes)
+bb_efs: VERIFY SHA-256 MISMATCH on modemst2 (lba 2304..4351, 8388608 bytes)
+bb_efs: VERIFY SHA-256 MISMATCH on fsg (lba 4352..6399, 8388608 bytes)
+D96 bridge stopped: no verified EFS RAM snapshot
+```
+
+即 `hakios_bb_efs_load()` 与紧接着的 `hakios_bb_efs_verify()` 两次读同一段 LUN5 得到不同
+字节（fsc 256 KiB 通过，三个 8 MiB 分区全部不一致）。同代码的 V97i 交付内核在 V97k
+各轮里没有出现过该校验失败，因此怀疑是重链内核的 UFS mailbox 读（`ufs_read_mailbox`）
+在系统高负载下不具确定性，待定位。桥接在 EFS 校验处中止，所以 SIM 仍未被识别。
+
+### 结论 4：交付内核无法用于本轮取证
+
+同一 cmdline 换成 V97i 交付内核（`/private/tmp/v97i-kernel.bin`）后，loader 只回
+32767 字节的装载日志，没有任何内核日志或录制缓冲——交付内核不含 loader 日志回交功能，
+所以蜂窝链路的现场只能靠重编内核观察。
+
+### 下一步
+
+1. 定位 EFS 校验失败：在 `hakios_bb_efs_verify()` 里对不一致分区做一次重读/多数票并打印
+   两次 sha（不含明文），确认是读不稳定还是快照本身错；必要时修 `ufs_read_mailbox`
+   的 DMA/缓存同步。
+2. EFS 通过后重跑同一 payload，看 `D96i sim` / `D97i status` 与 CommCenter 是否开始读卡
+   （`bsp_b00c_ind`、`0x42/0x43`、`uim_0020`），再抓锁屏状态栏与 `oem recording`。
+3. 确认后再把新内核打进 poster / 日常盘，并把蜂窝 cmdline 写进打包脚本。
+
