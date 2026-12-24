@@ -247,6 +247,29 @@ rec_secs=6 rec_start=80 rec_mb=480`）。上机后取回录制 120 帧（400×89
 （观察：poster 盘下锁屏底部的「向上轻扫以打开」提示文字未出现，仅有 Home 指示条；
 test7 的 varfix 盘有该文字。不影响壁纸，待后续排查 PosterBoard/SpringBoard 的注入差异。）
 
+### 默认时间改为当地时间（2026-12-24 15:46）
+
+锁屏原先显示「12月15日 04:40」，有两个原因：
+
+1. **时区是 UTC**：RAM 盘 `/etc/var.skel` 把 `/private/var/db/timezone/localtime`
+   链到 `/var/db/timezone/zoneinfo/Etc/UTC`（`build.sh` 按构建机时区生成，Colima 构建机为 UTC）。
+2. **时钟停在打包时刻**：手机没有 RTC 驱动，`init.c` 用 cmdline 的 `epoch=SECONDS` 调
+   `settimeofday()`；原镜像的 `epoch=1797309520`（2026-12-15 04:38:40 UTC）是旧打包值。
+
+修复：在 `/private/tmp/v97i-root3`（由 poster 根目录 `v97i-root2` 复制）把 var.skel 的
+localtime 链接目标改成 `/var/db/timezone/zoneinfo/Asia/Shanghai`，用
+`mkapfs.py -z --plain fw -o root-new3.apfs com.apple.fairplayd.H2=v97i-root3`
+重建 RAM 盘（79,990,784 字节）；打包时把 cmdline 的 `epoch=` 刷新为当前时间。重打包
+`dsu-kit/dada97i-dsu-poster.bin`（新 SHA-256 `28db6cd8…3712f7`）与 test9 镜像
+（`/private/tmp/dada97i-rebuilt-src-test9.bin`，重编内核 + root-new3 + `epoch=1798098205`
++ 录制参数）。test9 上机取回录制最后一帧（`logs/run-rebuilt-src10/rec9.bin`，92 帧）显示
+「12月24日周四 15:44」，即当时北京时间——见
+[`img/xnu-rebuilt-lockscreen-localtime.png`](img/xnu-rebuilt-lockscreen-localtime.png)。
+之后已回 Android（电量 99%，27.0 °C）。
+
+注意：pack 后若隔很久才启动，时钟仍会停在 pack 时刻（无 RTC）；每次重打包时需把
+`epoch=` 更新为 `date +%s`。
+
 ## 6. 后续
 
 1. 重编内核已能稳定进桌面（`cpus=1`，宿主 `ld` 链接）。下一步：把 V97k 诊断确认的蜂窝缺口
