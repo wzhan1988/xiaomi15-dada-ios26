@@ -674,3 +674,52 @@ stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
 - 交付盘 `dsu-kit/dada97i-dsu-poster.bin` 已同步换为 v97l6（同内核 42b486b9…，232,152,984 字节，
   SHA-256 f850c69f90e8927615db81d66fedb7884254aa1bf8fc9ef730c360ef6296c503，cmdline 仅 epoch 刷新）；
   未把 `device_tested` / `release_ready` / `complete` 置真。
+
+### 结论 20：READY 超时首次复现、自诊断 panic 修正、与「无服务」的直接原因——mpss_keep=0 的 60 s 有界关断（m1fix4，2026-12-25 07:56）
+
+1. **READY 超时真正复现（07:45）**：重走 v97l6 交付盘（ui1 轮）得到
+   `mpss-m1:   boot #0 MPSS READY timeout (crash="(none)")`，随后
+   `mpss-m1:   timeout diag SMP2P out(428) off=0xeb070 sz=340 ok=1 flags=0x0 valid=2 total=16 master-kernel=0:0x0 ipa=1:0x3`，
+   紧接着 `== PANIC: Unhandled implementation specific error`（没有 MSS +0x.. 行，也没有 `retry 1/2` 行）。
+   即：超时后访问 MSS/QDSP6SS 0x04080000 寄存器窗口触发总线异常 → 内核 panic，m1fix3 的自诊断本身
+   把 m1fix1 的 in-boot 重试路径堵死了。复现日志 `/private/tmp/panic-ui1-mssdiag.log`。
+   该轮所有 TZ 步骤 rc=0/ans=0（pre-quiesce rc=-3145800 retries=0、proxy held=0x3f、rails 8/8、AOP on、
+   `ipa_fws`/`modem_dtb`/`modem` 的 PAS_AUTH_AND_RESET rc=0）、FNV post_load 正确；但 `D96g` 的 item 435
+   始终未建（rx 0/2009/4012/6017/10032/12037/14039/16041 status=1 bytes=0）、
+   `D97b handshake polls=1699 first_item_ms=-1 ready_ms=-1 mask=0x3f`、`D96h timeout count=4 mask=0x39`
+   → 固件在 TZ auth 后从未产出 READY，也无 crash reason。失败机制仍未明，此次样本与成功轮的可见差异仅此。
+
+2. **用户可见「无服务」的直接原因**：交付盘 cmdline 为 `mpss_probe=5 mpss_keep=0 mpss_ssr_max=0
+   mpss_probe_timeout=60 bb_ipa=1 bb_uim_prov=1`；profile 校验（原 modem.new.c 14546-14550）在
+   `bb_bridge && uim_prov` 时强制 `keep==0`，M1 事件循环 `bounded_deadline = t_sess + 60 s`，到点打印
+   `mpss-m1:   bounded run complete (60 s, mpss_keep=0) -> orderly shutdown` 并关断真实 modem。
+   m3-5 成功轮日志显示 M1 成功（`MPSS READY in`、`sim usim0=7 primary=7`、`net reg=1`），但 07:34:55 关断，
+   用户随后看到「无服务」；昨天 test16 出现信号也是落在 M1 的 60 s 窗口内（录制 +50~64 s）。
+   旁证：m3-5 轮 iOS 侧桥在 M1+~20 s 后 QMI 转发计数冻结（`D97f requests=14 done=14`、`D97g route=405→406`、
+   `D97h nas_local=13 nas_route=10 attach=2` 冻结），`D97i` 因 modem NV 已持久化 primary 分配而
+   `gate=7(ALREADY_ASSIGNED)` 不再做 provisioning；此为独立遗留问题，待查。
+
+3. **m1fix4 改动**（基于 m1fix1/2/3，补丁 `modem_mpss_ready_fix.patch` 已重新生成，orig→当前源码往返校验一致）：
+   - `mpss_m1_timeout_diag()` 删除 MSS 0x04080000（QDSP6SS）寄存器 dump，只保留 SMP2P out(428) 快照，
+     并在注释中注明超时时该窗口会 panic；IPA fault dump / crash reason 保留；
+   - profile 校验放宽为 `(keep != 0U && keep != 1U)`，允许 `mpss_keep=1`（常驻 modem，不再 60 s 关断）；
+   - keep=1 时 `bounded_deadline=0`，D97i 读卡窗口改为 `t_sess + timeout_s*1000 - 5000`（会话起 55 s），
+     避免原 `bounded_deadline - 5000U` 下溢成极大值。
+   内核 19,245,944 字节，SHA-256 `7b62315b086d8a843cb52b6a906cd9abb508e1e772d6f1144956e2da83d11bca`；
+   测试盘 `/private/tmp/poster-m1fix4-keep1.bin`（cmdline 以 `mpss_keep=1` 替换 `mpss_keep=0`，
+   232,152,952 字节，SHA-256 `29db91c64926ebbce28ebd0d870b4756304b1a4e04e9b28a9e5aeaa7b0ca7d75`）
+   与 `/private/tmp/poster-m1fix4.bin`（keep=0，SHA-256 `9a9e357d2a313dce04a446cf82aa7d89a3e22b9ece470ecd68ffa2975d2568b6`）。
+
+4. **keep=1 首轮真机（k1-1）：SUCCESS**
+   `mpss-m1: === START M1 RESIDENT MPSS MODE (mode=5, keep=1, timeout=0s, ssr_max=0, ...)`、
+   `boot #0 MPSS READY in 581 ms`、`D96h directory ready count=8 mask=0x3f`、`rmtfs OPEN modem_fs1/fs2`、
+   `EFS golden fsg locked read-only post-boot`、`M3 baseband bridge -> modem_ready=1 (+1863 ms, 全 1)`、
+   `mpss-m2: UIM provisioning gate=assigned`、`D97i fresh read=1/2 rc=0`；
+   M1 启动 +2 min 后两次 `oem log` 抓取仍无 `bounded run complete` / `END M1`（modem 常驻），无 panic。
+   注意：keep=1 时 `d96i_poll` 的 `!keep` 门控（modem.new.c 15463）使内核侧 D96i/D97i/D97h 周期轮询与
+   快照打印休眠，QMI 由 iOS 侧 CommCenter 经桥接管（预期行为，但使内核日志对 UI 注册进度不可见）。
+
+待办/局限：
+- UI 状态栏是否在 60 s 之后持续显示信号需实机屏幕确认；确认后把交付盘换成 keep=1 版并更新 SHA/README。
+- 交付盘暂未替换（仍 v97l6）；`device_tested` / `release_ready` / `complete` 仍未置真。
+- READY 超时根因（TZ rc=0 但固件不出 READY）仍需安全诊断手段（不能用会 panic 的 QDSP6SS 读）。

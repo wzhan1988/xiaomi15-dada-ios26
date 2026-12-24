@@ -9,10 +9,11 @@
  #define MPSS_SSCTL_WAIT_MS          3000U
  
  /* Atomic active PAS mask used by lockless hakios_nx789j_modem_quiesce() */
-@@ -1968,6 +1970,40 @@
+@@ -1967,7 +1969,41 @@
+ }
  
  /* ---- L2 256 KiB streaming PAS loader (modem_dtb PAS 0x26 & modem PAS 4) ---- */
- 
++
 +/*
 + * Read-back FNV-1a over a WCOMB-mapped carveout: lets us tell whether our pre-zero
 + * and segment writes actually landed in DDR (if TZ/XPU still owns the carveout the
@@ -35,7 +36,7 @@
 +	}
 +	return h;
 +}
-+
+ 
 +static uint32_t
 +mpss_fnv1a_zeroes(uint64_t bytes)
 +{
@@ -147,21 +148,21 @@
  #define MPSS_M1_DEFAULT_DMS_POLL_S  5U
  #define NX_TCSR_LOCK_OWNER_MPSS     2U          /* SMEM_HOST_MPSS (1) + 1 */
  
-@@ -14285,6 +14386,44 @@
+@@ -14285,6 +14386,35 @@
  		strlcpy(l2_stats.crash_reason, crash_buf, sizeof(l2_stats.crash_reason));
  	}
  	lck_mtx_unlock(&modem_l1_lock);
 +}
 +
 +/*
-+ * READY 超时现场只读快照：SMP2P out(428) 条目值（master-kernel/ipa）与 MSS/QDSP6SS 寄存器窗口
-+ * (0x04080000) 前 0x60 字节。复发时据此判断 TZ 是否放行 modem、modem 是否已开始运行。
++ * READY 超时现场只读快照：打印 SMP2P out(428) 条目值（master-kernel/ipa）。
++ * 注意：不要在这里读 MSS/QDSP6SS(0x04080000) 寄存器——超时时该窗口访问会触发
++ * 总线异常，内核直接 panic（2026-12-25 ui1 轮 "Unhandled implementation specific error"）。
 + */
 +static __attribute__((noinline)) void
 +mpss_m1_timeout_diag(const volatile uint8_t *smem_va, uint32_t smem_sz)
 +{
 +	struct mpss_smp2p_item ow;
-+	struct mpss_iomap map;
 +	uint32_t sz = 0U;
 +	uint32_t off = mpss_smem_find_item(smem_va, smem_sz, ITEM_SMP2P_MPSS_OUT, &sz);
 +
@@ -180,19 +181,25 @@
 +	say("mpss-m1:   timeout diag SMP2P out(428) off=0x%x sz=%u ok=%d flags=0x%x valid=%u total=%u "
 +	    "master-kernel=%d:0x%x ipa=%d:0x%x\n", off, sz, ok, ow.flags, (unsigned)ow.valid, (unsigned)ow.total,
 +	    mk, mk >= 0 ? ow.entry[mk].value : 0U, ia, ia >= 0 ? ow.entry[ia].value : 0U);
-+	if (!mpss_iomap_open(&map, 0x04080000ULL, 0x10000U, VM_WIMG_IO)) {
-+		say("mpss-m1:   timeout diag MSS regs map failed\n");
-+		return;
-+	}
-+	for (uint32_t o = 0U; o < 0x60U; o += 0x10U) {
-+		say("mpss-m1:   timeout diag MSS +0x%02x: %08x %08x %08x %08x\n", o,
-+		    rd32(map.va + o), rd32(map.va + o + 4U), rd32(map.va + o + 8U), rd32(map.va + o + 12U));
-+	}
-+	mpss_iomap_close(&map);
  }
  
  /* Notify ADSP QMI SSCTL v2 (service 43) of MPSS lifecycle transitions so ADSP tears down
-@@ -14634,6 +14773,7 @@
+@@ -14404,8 +14534,13 @@
+ 	}
+ 	(void)PE_parse_boot_argn("bb_ipa", &bb_ipa_arg, sizeof(bb_ipa_arg));
+ 	ipa_en = (bb_ipa_arg != 0U);
++	/*
++	 * 蜂窝 profile：mode=5 + bb_uim_prov=1 + bb_ipa=1 + ssr_max=0 + timeout=60。
++	 * 允许 mpss_keep=1：常驻 modem（不限 60 s，不再有界关断），否则 iOS 在 60 s 窗口
++	 * 结束后 modem 被关断、状态栏回落「无服务」。
++	 */
+ 	if (bb_bridge && uim_prov && (mode != 5U || m2_en || uim_prov != 1U ||
+-	    keep || ssr_max || timeout_s != 60U || !ipa_en)) {
++	    (keep != 0U && keep != 1U) || ssr_max || timeout_s != 60U || !ipa_en)) {
+ 		say("D97i invalid profile\n");
+ 		return;
+ 	}
+@@ -14634,6 +14769,7 @@
  	}
  
  	/* ---- Bounded SSR boot / resident / recovery loop ---- */
@@ -200,7 +207,7 @@
  	for (uint32_t attempt = 0U; ; attempt++) {
  		uint8_t *bounce = NULL;
  		int32_t dtb_init = -1, dtb_setup = -1, dtb_auth = 0;
-@@ -14725,6 +14865,16 @@
+@@ -14725,6 +14861,16 @@
  		ctx->tftp_nf_prev += ctx->tftp_log_flt.notfound_total;
  		mpss_tftp_log_filter_reset(&ctx->tftp_log_flt);
  		ctx->last_wda_qmap_ver = 0U;
@@ -217,7 +224,7 @@
  
  		/* Record previous SMP2P RESTART_DONE polarity before restart so stale FATAL/READY bits are ignored */
  		if (attempt > 0U) {
-@@ -14910,13 +15060,14 @@
+@@ -14910,13 +15056,14 @@
  		uint32_t diag_last = ~0U, diag_count = 0U;
  		uint32_t polls97 = 0U, first97 = ~0U;
  		uint64_t diag_next = 0ULL;
@@ -234,7 +241,7 @@
  		    __atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) == 0U) {
  			struct mpss_smp2p_item in_w;
  			uint32_t cur_state = 0U;
-@@ -15040,6 +15191,7 @@
+@@ -15040,6 +15187,7 @@
  			mpss_read_crash_reason((const volatile uint8_t *)smem_va, smem_sz, crash_buf, sizeof(crash_buf));
  			say("mpss-m1:   boot #%u MPSS READY timeout (crash=\"%s\")\n",
  			    attempt, crash_buf[0] ? crash_buf : "(none)");
@@ -242,12 +249,23 @@
  			if (ctx->ipa_hw_started) {
  				hakios_ipa_dump_fault_regs("ready_timeout");
  			}
-@@ -15844,8 +15996,22 @@
- 				    ctx->ssr_tr.window_restarts, t_m1_start, 0ULL, efs_ready,
- 				    ctx->proxy_tr.held_mask, false, ready_ms, fatal, crash_buf);
- 				(void)mpss_m1_wait_ms_leeway(backoff_ms, 0U);
-+				continue;
+@@ -15126,7 +15274,11 @@
+ 			    ctx->ssr_tr.window_restarts, t_m1_start, 0ULL, efs_ready,
+ 			    ctx->proxy_tr.held_mask, ctx->proxy_tr.handover_seen, ready_ms, false, "");
+ 
+-			if (ctx->d97i.enabled) ctx->d97i.deadline = bounded_deadline - 5000U;
++			/* D97i 自动读卡窗口：有界模式随窗口结束，常驻模式固定给会话起 55 s */
++			if (ctx->d97i.enabled) {
++				ctx->d97i.deadline = (bounded_deadline != 0ULL) ? (bounded_deadline - 5000U) :
++				    (t_sess + (uint64_t)timeout_s * 1000ULL - 5000U);
 +			}
+ 			while (__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) == 0U && !glp->broken) {
+ 				uint64_t now = now_ms();
+ 				bool did_work = false;
+@@ -15846,6 +15998,20 @@
+ 				(void)mpss_m1_wait_ms_leeway(backoff_ms, 0U);
+ 				continue;
+ 			}
 +		} else if (ready_ms < 0) {
 +			bool stop_req = (__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) != 0U);
 +			if (!stop_req && shut_core == 0 && shut_dtb == 0 && pas_core_dtb_clear &&
@@ -257,8 +275,8 @@
 +				    attempt, ready_timeout_retries, MPSS_M1_READY_TIMEOUT_RETRY_MAX,
 +				    shut_core, shut_dtb, dsm_unassigned_ok ? 1U : 0U);
 +				sleep_ms(200);
- 				continue;
- 			}
++				continue;
++			}
 +			say("mpss-m1:   boot #%u READY timeout retries exhausted (%u/%u shut=%d/%d dsm=%u)\n",
 +			    attempt, ready_timeout_retries, MPSS_M1_READY_TIMEOUT_RETRY_MAX,
 +			    shut_core, shut_dtb, dsm_unassigned_ok ? 1U : 0U);
