@@ -485,3 +485,69 @@ v97l5 后仍有「不规则、但明显变少」的轻微闪烁，集中出现�
 与面板级表现（亮度/PWM），需要另外的取证手段（例如在过渡动画期间对同一段做 1:1 分辨率录制）。
 
 test19/test21 用的 v97l6 只多了上述观测点与防御，不影响画面；交付 poster 盘仍是 v97l5。
+
+### 结论 16：帧节奏归因——空档来自提交侧，驱动没有在等（test22，`fb_vsync_trace=1`）
+
+`MiniIOMobileFramebuffer` 里已有 `fb_vsync_trace=1`：触摸前后 850 ms 内每个 swap 打
+`tl: begin ID at US`、`tl: w ID start/stale/fence US`（`start`：presenter 拿到帧；
+`stale`：等「这张图就是上一张」的新提交之后；`fence`：GPU 完成之后）。本轮直接用它，不必新加插桩；
+`tl: v`（shown/done）需要 `touch_lat=1`，本轮未开。
+
+payload `t22-rhythm.bin`：内核 v97l7（`/private/tmp/rebuilt-kernel-v97l7`，19,245,128 B，SHA-256
+`9431d48908ac01e72541fc270cfb6c84911ef97407839bc545cf66765a4b0f6d`），cmdline 893 B
+（去掉 `pandora_tu_debug`/`m2v-dyn-fb`/`tu-autotune`/`dadascan_zc_slots`，加
+`loader_log_tail=1400000 loader_return_after=150 fb_vsync_trace=1`），日志
+`logs/run-v97l7-rhythm/t22-live.log`（1,407,901 B），归因输出 `rhythm.txt`。上机后按提示持续滑页/切 App。
+
+- 3639 个 swap 跨 65.2 s：间隔中位 8.35 ms，p90 12.65，p99 29.8；分布 <3 ms 131、3-6 ms 486、
+  6-10 ms 2119、10-16 ms 820、16-30 ms 46、≥30 ms 36。
+- **38 个 20–400 ms 空档，`wait_stale` 全部 ≈0（最大 0.1 ms），`wait_gpu` 全部 ≤9 µs**：
+  presenter 没有等 GPU、没有等「别再用旧图」的新提交，也没有等锁存——是这段时间里**根本没有帧被交上来**。
+- 按 swap ID 跳变再分两类：30 个空档 `id_delta=1`（CoreAnimation 期间一帧都没产出）；
+  8 个 `id_delta>1`（7/13/18/20/24/32/40，其他客户端在交换，只是这块全屏表面没更新）。
+- 大空档与落指同时：例如 swap 10467→10485 的 149 ms 空档，日志里紧跟两条
+  `redwood26: input: DOWN finger 0 at 31784 47028 (48% 72%)`，即 SpringBoard 起手手势时渲染侧停顿。
+- 同轮 `5401 frames shown (5401 zero-copy, pipe 5401), 17 us avg (latch 5893 us, pipe_wait 245 us)`，
+  `not taken within 40 ms` 0 次：翻转本身 17 µs，锁存等待在 retire 线程，不在上屏路径上。
+
+结论：残余「闪一下/顿一下」的节奏根源在**提交侧**（render server / CoreAnimation / Turnip），
+不在 DPU 翻转、锁存或 CPU 回退。下一步必须在用户态把「CA 没提交」与「GPU 没画完」分开。
+
+### 结论 17：面板级 1:1 取证——全帧 1:1 录制不可用，条带录制可行，未见撕裂（test23/test24）
+
+改动（`MiniIOMobileFramebuffer.cpp.rec11.patch`，对 V97i 树）：
+
+1. `rec_step` 下限 2 → 1，取样偏移由固定 `+1` 改为 `REC_STEP/2`（step=1 取第 0 个像素，step=3 仍是 1，
+   旧的 1/3 录制行为不变）。
+2. 新增 `rec_top=Y rec_rows=N`：只录第 Y 行起的 N 行，全宽 1:1；`rec_rows=0`（默认）仍是整帧。
+
+- **test23 全帧 1:1 不可用**：`rec_step=1 rec_ring=1 rec_mb=480 rec_start=60 rec_secs=100`，
+  得到 52 帧 1200x2670（每帧 9.6 MB），时间标签覆盖 68.47 s→74.52 s，即 **6.05 秒只录到 52 帧（8.6 fps）**。
+  拷贝把上屏拖到个位数帧率，录到的东西不能代表真实现象，这条路排除。
+- **test24 条带可行**：内核 v97l8（`/private/tmp/rebuilt-kernel-v97l8`，19,245,608 B，SHA-256
+  `cd5e81854078f0268c48d31c813bf9ffe221e6827019989c98bfa8a7f80938a2`），
+  `rec_step=1 rec_ring=1 rec_start=60 rec_secs=110 rec_top=1000 rec_rows=320`，
+  得到 **436 帧 1200x320（1.15 MB/帧）** 环形录制 `t24-rec.bin`（502,275,520 B，未入库）；
+  逐帧分析见 `logs/run-v97l8-panel/t24-frames.txt`，样帧 `t24f407.png`。
+- 内容检查：1:1 下文字、开关、模糊背景完整清晰（导出 `t24f405..408.png` 目视），
+  无横向撕裂、无行错位、无黑帧、无花屏；逐帧扫「帧内相邻行跳变 − 前一帧同位置跳变」，
+  最大值都落在内容边缘（屏幕行 1071-1092 的文字行、1196-1204 的卡片边缘），超出量 16–25 灰度级，
+  是正常内容边缘，不是撕裂缝。**1:1 细节下仍没有驱动层撕裂证据。**
+- 但本轮与全帧 1:1 轮都呈「两帧约 1.2 ms 内连续翻转，然后约 40 ms 空档」的成对节奏
+  （<3 ms 间隔占 44%，且成对的两帧 sid 不同、`drawn` 相同）；而正常配置的 test22 里 <3 ms 只占 3.6%，
+  几乎不与长空档相邻。两轮录制都去掉了 `dadagpu_mhz=1100` 且有拷贝开销，故**成对节奏只记为
+  录制/降配条件下的现象**，不作为正常使用的证据；要确认需用原 cmdline + 条带录制复测。
+- 附带发现：这两轮带录制时 `oem log` 只回到 32,767 字节（cmdline 里 `loader_log_tail=1400000`
+  完整收到，却未生效，原因待查），所以录制轮拿不到 5 秒统计；无录制的 test22 取回 1.4 MB 正常。
+
+后续可选（按价值排序）：
+
+1. 在 `MiniIOSurface` 给每次 GPU 提交打时间戳并随 `fb_vsync_trace` 打印（或用户态 `glframes=1`），
+   把结论 16 的「提交侧空档」拆成 CA render server 与 Turnip GPU 两半。
+2. 用「翻转时 / 锁存后对同一槽做校验和」的采样检查代替整帧录制，直接检测「显示正在扫的内存被改写」，
+   开销可控且没有观察者效应。
+3. 试验让零拷贝翻转也按面板刷新打拍（现在是 `gOnTheBeat && !fScan`，扫描输出时不打拍），
+   避免一个刷新周期内连续两次翻转，可把提交侧抖动摊平，代价是最多多等一个刷新。
+
+分析脚本：`rhythm.py`（`tl:` 时间线归因）、`panel1to1.py`（1:1/条带逐帧内容与时间标签）。
+交付 poster 盘未改动，仍是 v97l5；本轮均为临时镜像取证，未把任何状态标记置真。
