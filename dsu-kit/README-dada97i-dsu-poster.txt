@@ -10,11 +10,15 @@ dada97i-dsu-poster.bin 说明
 2026-12-24 17:40 更新：蜂窝修复（见文末「蜂窝」）。镜像改用 V97l 重编内核 +
 带 Mav25 固件与 apticket.der 的根盘，并追加蜂窝 boot-args。
 
+2026-12-24 18:26 更新：内核换为 V97l 修正版重编内核（激活指示 TLV 对照
+ios-27.2-on-xiaomi15ultra 修正：补 0x53/0x54=1、0x58/0x59/0x63/0x64=0，去掉 0x52）。
+根盘与 cmdline 不变。
+
 文件信息
 --------
   文件名   dsu-kit/dada97i-dsu-poster.bin
-  大小     232,151,992 字节
-  SHA-256  9ef548c43642ff71a1a8d4523abe47b6866cb82cc36c154a649b9649855b3bce
+  大小     232,152,024 字节
+  SHA-256  96025fd6e2e01760054acc9ad5825ba963f2dc78035f58be8151431f6981e0aa
 
 与 dada97i-dsu-varfix.bin 的差异
 --------------------------------
@@ -106,10 +110,10 @@ dada97i-dsu-poster.bin 与对应 SHA-256 即可）。
 ------------------------
 目的：让 iOS 侧真正连上基带并识别 SIM。三处改动：
 
-  1. 内核换成 V97l 的重编内核（宿主 ld 重链，
-     SHA-256 68a0d3800b2bd6d125d6e88bea9b9f94558ce420a8dcae1a3e7784b1a7247fd1，
-     19,244,992 字节）。它是唯一带 V97l 激活指示修复（BSP 0xb00c 的
-     TLV 0x50 线值 3、补 0x52、副卡 0x51/0x46/0x47）的构建。
+  1. 内核换成 V97l 的重编内核（宿主 ld 重链，修正版
+     SHA-256 dfa8d147916e3114f1e785d449ed928670b3be67bcfe2e66c28dc39232c63c5c，
+     19,245,024 字节）。带 V97l 激活指示修复：BSP 0xb00c 的 TLV 0x50 线值 3、
+     0x53/0x54=1、0x58/0x59/0x63/0x64=0，去掉 0x52，副卡 0x51/0x46/0x47。
   2. RAM 盘换成 212,905,984 字节的新根盘：
      - 新增 <uuid>/usr/local/standalone/firmware/Baseband/Mav25（27 个文件，
        197 MB，23G90 的 bbfw）；
@@ -135,4 +139,16 @@ dada97i-dsu-poster.bin 与对应 SHA-256 即可）。
 
   尚未确认：界面上是否显示运营商/信号（本轮没抓到屏幕帧）。在拿到画面确认前，
   不要把这个镜像的 cellular 状态标记为已验证。
+
+  2026-12-24 18:14 复测（修正版内核，payload 只在测试包里加了调试参数）：
+    D97d sahara hello=10 reads=40 pops=40 writes=30 queued=0
+    D96j local phase=4 ready=1 servers=55 clients=70 ctl_reqs=162
+         local_handled=119 qmux1_tx=763 qmux1_rx=491
+    D97i status phase=1..4 enabled=1 primary=2 reads=2 gate=7
+    （fresh read 2 次均 rc=0；日志未出现 bsp_b00c 计数打印）
+
+  注意：复测用的 /private/tmp/dada97l-sim-test12.bin 带调试参数
+  `cpus=1 loader_return_after=190 rec_secs=8 rec_start=110`，会在约 190 秒后
+  自动有序返回 Android——这不是崩溃。交付盘（本文件对应的 poster.bin）是
+  cpus=8、无 loader_return_after，不会自动返回。
 

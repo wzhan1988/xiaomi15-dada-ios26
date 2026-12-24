@@ -286,18 +286,50 @@ PASS V97l activation indication (accepted 0x53/0x54, card provisioned wire 3, IC
 PASS both channels: preserve subscription, local attach, 33 COEX cases, 96 pure/mixed/malformed NAS extension cases each, response routing, DMS passthrough
 ```
 
-**尚未生效**：改动只在源码里，需要按 `docs/XNU-LINUX-BUILD.md` 重编 + 宿主重链内核，
-再用 `root-new5` 打包上机，才会真正发出新的激活指示。
+已按 `docs/XNU-LINUX-BUILD.md` 重编并宿主重链，得到修正版内核
+`/private/tmp/rebuilt-kernel-v97l2`（19,245,024 字节，SHA-256
+`dfa8d147916e3114f1e785d449ed928670b3be67bcfe2e66c28dc39232c63c5c`）。
+
+### 结论 11：修正版内核上机（test11/test12），链路正常，无崩溃
+
+上机镜像 `test11`（修正版内核 + `root-new5`，cmdline 915 字节，无录制参数）：
+
+```
+D97d sahara phase=0 hello=8 reads=32 pops=32 writes=24 queued=0
+D97d sahara phase=4 hello=10 reads=40 pops=40 writes=30 queued=0
+D96j local phase=4 ready=1 servers=55 clients=70 ctl_reqs=162
+     local_handled=119 qmux1_tx=763 qmux1_rx=491
+D97i status phase=1..4 enabled=1 primary=2 reads=2 skipped=0 attempted=0
+     response=0 result=-1 error=-1 gate=7
+D97i fresh read=1 rc=0 / fresh read=2 rc=0
+```
+
+- Sahara、D96j、D96i 状态与上一轮一致，`reads=2` 表明读 ICCID 已发生；
+- 日志里没有 `panic` / `watchdog` 记录，日志结尾是 adsp 有序关闭（`END OF LOG`）；
+- 未确认项：`bsp_b00c` 计数没有打印出来（`b00c=` 只出现在 sysctl 统计里），
+  界面是否出现运营商/信号仍未确认。
+
+`test12`（带 `cpus=1 loader_return_after=190 rec_secs=8 rec_start=110`）用于取屏幕
+帧，用户反馈「点几个 App 就重启、回落到 Android」——核实是该调试镜像
+`loader_return_after=190` 到点自动有序返回（Android `uptime` 约 4 分钟，与
+18:14 打包、约 18:17 启动、18:20 返回吻合），不是崩溃；`cpus=1` 单核会让 App
+启动变慢。交付盘不含这两个参数（`cpus=8`、无 `loader_return_after`）。
+
+### 固化
+
+已把修正版内核写入交付 poster 盘：`dsu-kit/dada97i-dsu-poster.bin` 重做为
+232,152,024 字节（SHA-256
+`96025fd6e2e01760054acc9ad5825ba963f2dc78035f58be8151431f6981e0aa`），根盘与
+cmdline（897 字节）不变，仅换内核（`dfa8d147…`）。说明与 SHA 记录同步更新为
+`dsu-kit/README-dada97i-dsu-poster.txt`、`dsu-kit/SHA256-dada97i-dsu-poster.txt`。
 
 ### 下一步
 
-1. 重编内核并重链（`xnu-build.sh -j6 build` + `tools/host-relink-kernel.sh`），
-   用 `root-new5` 重打包 poster 盘，上机看 `bsp_b00c_ind`、`uim_0020` 与是否出现运营商。
-2. 现场复测取画面：在返回前用 `fastboot oem log` 无法拿到 100 s 之后的日志
-   （loader 日志缓冲 1.5 MB 会先写满），要取界面画面仍需
-   `rec_secs/rec_start` + `loader_return_after` 组合，返回后立刻
-   `fastboot oem recording` + `get_staged`，再用 `tools/recording.py` 解帧看状态栏。
+1. 用交付 poster 盘（无 `cpus=1`/`loader_return_after`）正常使用，确认长时间
+   运行不重启、界面是否出现运营商/信号；要看画面可另做带 `rec_*` 的测试包。
+2. 若需要 `bsp_b00c` 证据：在 `HakiosBaseband.cpp` 的 `D96j local` 行附近补
+   `bsp_b00c=%u` 计数打印后重编复测。
 3. 未上机看到运营商前不要把 `cellular_*`、`device_tested`、`release_ready` 置真；
-   `dada97i-daily.bin` 仍为旧盘，需要时可同样用 `root-new5` + 重编内核重做。
+   `dada97i-daily.bin` 仍为旧盘，需要时可同样用 `root-new5` + 修正版重编内核重做。
 
 
