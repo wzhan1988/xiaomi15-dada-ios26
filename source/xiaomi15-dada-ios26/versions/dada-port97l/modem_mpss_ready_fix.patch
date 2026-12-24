@@ -1,0 +1,267 @@
+--- a/bsd/dev/hakios_nx789j_modem.c
++++ b/bsd/dev/hakios_nx789j_modem.c
+@@ -1586,6 +1586,8 @@
+ #define MPSS_L2_MIN_TIMEOUT_S       3U
+ #define MPSS_L2_MAX_TIMEOUT_S       30U
+ #define MPSS_L2_READY_WAIT_MS       10000U
++/* 首次（attempt #0）冷启动 modem 预算放宽到 20s，避免慢启动被 10s 超时后直接关断误杀 */
++#define MPSS_M1_READY_WAIT_FIRST_MS 20000U
+ #define MPSS_SSCTL_WAIT_MS          3000U
+ 
+ /* Atomic active PAS mask used by lockless hakios_nx789j_modem_quiesce() */
+@@ -1968,6 +1970,40 @@
+ 
+ /* ---- L2 256 KiB streaming PAS loader (modem_dtb PAS 0x26 & modem PAS 4) ---- */
+ 
++/*
++ * Read-back FNV-1a over a WCOMB-mapped carveout: lets us tell whether our pre-zero
++ * and segment writes actually landed in DDR (if TZ/XPU still owns the carveout the
++ * posted writes may be silently dropped and the modem boots over stale/garbage BSS).
++ */
++static uint32_t
++mpss_fnv1a_region(vm_offset_t va, uint64_t bytes, uint8_t *bounce, uint32_t chunk)
++{
++	uint32_t h = 0x811c9dc5U;
++	uint64_t off = 0ULL;
++
++	while (off < bytes) {
++		size_t n = (size_t)((bytes - off) < (uint64_t)chunk ? (bytes - off) : (uint64_t)chunk);
++		io_read_wcomb(bounce, va + (vm_offset_t)off, n);
++		for (size_t i = 0; i < n; i++) {
++			h ^= bounce[i];
++			h *= 16777619U;
++		}
++		off += (uint64_t)n;
++	}
++	return h;
++}
++
++static uint32_t
++mpss_fnv1a_zeroes(uint64_t bytes)
++{
++	uint32_t h = 0x811c9dc5U;
++
++	for (uint64_t i = 0; i < bytes; i++) {
++		h *= 16777619U;
++	}
++	return h;
++}
++
+ static bool
+ mpss_pas_load_stream_ex(const char *base_name, uint32_t pas_id, uint32_t active_bit,
+     uint64_t region_base, uint64_t region_size, uint64_t hdr_phys, uint8_t *bounce,
+@@ -2051,8 +2087,17 @@
+ 		kfree_data(mdt, (vm_size_t)fsize);
+ 		return false;
+ 	}
+-	io_zero_wcomb(mem_map.va, (size_t)region_size);
+-	dsb_sy();
++	{
++		uint32_t h_pre = mpss_fnv1a_region(mem_map.va, region_size, bounce, MPSS_L1_STREAM_CHUNK);
++		io_zero_wcomb(mem_map.va, (size_t)region_size);
++		dsb_sy();
++		uint32_t h_zero = mpss_fnv1a_region(mem_map.va, region_size, bounce, MPSS_L1_STREAM_CHUNK);
++		uint32_t h_zexp = mpss_fnv1a_zeroes(region_size);
++		say("mpss-l2:   %s: carveout fnv pre=0x%08x zero=0x%08x expect_zero=0x%08x size=0x%llx%s\n",
++		    base_name, h_pre, h_zero, h_zexp,
++		    (unsigned long long)region_size,
++		    h_zero == h_zexp ? "" : " (ZERO WRITES DID NOT LAND!)");
++	}
+ 	mpss_iomap_close(&mem_map);
+ 
+ 	/* Stage MDT metadata into <4 GiB 16 KiB-aligned lowdma WCOMB page and invoke PAS_INIT_IMAGE */
+@@ -2147,6 +2192,12 @@
+ 		segs_written++;
+ 	}
+ 	dsb_sy();
++	{
++		uint32_t h_post = mpss_fnv1a_region(mem_map.va, setup, bounce, MPSS_L1_STREAM_CHUNK);
++		say("mpss-l2:   %s: carveout fnv post_load(span=0x%llx)=0x%08x segs=%u bytes=%llu\n",
++		    base_name, (unsigned long long)setup, h_post, segs_written,
++		    (unsigned long long)bytes_written);
++	}
+ 	mpss_iomap_close(&mem_map);
+ 	kfree_data(mdt, (vm_size_t)fsize);
+ 	(void)segs_written;
+@@ -2230,6 +2281,54 @@
+ 	say("mpss-l2:   %s (PAS 0x%x): PAS_SHUTDOWN rc=%d ans=0x%llx%s\n",
+ 	    label, pas_id, rc, (unsigned long long)ans,
+ 	    eff == 0 ? "" : " (FAILED: active_bit HELD)");
++	return eff;
++}
++
++/*
++ * Unconditional pre-load PAS quiesce: call PAS_SHUTDOWN even when this boot never
++ * marked the PAS active, so a modem/dtb session or decrypt teardown left behind by
++ * the previous OS or bootloader cannot survive into our image load.  TrustZone
++ * reports the decrypt busy status as 0xFFCFFFB8 (-3145800); poll only that status so an
++ * "already off / unknown PAS" error does not stall the boot path.
++ */
++static int32_t
++mpss_pas_prequiesce(uint32_t pas_id, uint32_t *first_eff_out, uint32_t *retries_out)
++{
++	uint64_t ans = ~0ULL;
++	int32_t rc, eff, first_eff;
++	uint32_t retries = 0U;
++	const uint32_t active_bit = (pas_id == MPSS_PAS_CORE) ? MPSS_PAS_ACTIVE_CORE :
++	    ((pas_id == MPSS_PAS_DTB) ? MPSS_PAS_ACTIVE_DTB : 0U);
++	const bool ours = (active_bit != 0U) &&
++	    ((__atomic_load_n(&mpss_pas_active_mask, __ATOMIC_ACQUIRE) & active_bit) != 0U);
++
++	if (first_eff_out != NULL) {
++		*first_eff_out = 0U;
++	}
++	if (retries_out != NULL) {
++		*retries_out = 0U;
++	}
++	rc = scm_raw(SCM_PAS_SHUTDOWN, SCM_ONE_VALUE, pas_id, 0, 0, 0, &ans);
++	eff = (rc == 0 && ans == 0) ? 0 : (rc != 0 ? rc : (int32_t)ans);
++	first_eff = eff;
++	if (first_eff_out != NULL) {
++		*first_eff_out = (uint32_t)first_eff;
++	}
++	/*
++	 * 0xFFCFFFB8 (-3145800) = TZ 认为该 PAS 当前没有活动会话/解密在跑（空闲）。
++	 * 只有本内核自己还标记着该 PAS 活跃（上一次加载/关断没走完）时才值得等解密收尾；
++	 * 否则再轮询 50x100ms 也不会变化，每个新 boot #0 会白等 10 秒。
++	 */
++	while (ours && eff == -3145800 && retries < MPSS_PAS_DECRYPT_MAX_RETRY) {
++		sleep_ms(MPSS_PAS_DECRYPT_DELAY_MS);
++		retries++;
++		ans = ~0ULL;
++		rc = scm_raw(SCM_PAS_SHUTDOWN, SCM_ONE_VALUE, pas_id, 0, 0, 0, &ans);
++		eff = (rc == 0 && ans == 0) ? 0 : (rc != 0 ? rc : (int32_t)ans);
++	}
++	if (retries_out != NULL) {
++		*retries_out = retries;
++	}
+ 	return eff;
+ }
+ 
+@@ -4743,6 +4842,8 @@
+ #define MPSS_M1_MIN_TIMEOUT_S       5U
+ #define MPSS_M1_MAX_TIMEOUT_S       3600U
+ #define MPSS_M1_DEFAULT_SSR_MAX     3U
++/* Bounded re-attempts when boot #N never sees SMP2P READY (independent of mpss_ssr_max) */
++#define MPSS_M1_READY_TIMEOUT_RETRY_MAX 2U
+ #define MPSS_M1_DEFAULT_DMS_POLL_S  5U
+ #define NX_TCSR_LOCK_OWNER_MPSS     2U          /* SMEM_HOST_MPSS (1) + 1 */
+ 
+@@ -14285,6 +14386,44 @@
+ 		strlcpy(l2_stats.crash_reason, crash_buf, sizeof(l2_stats.crash_reason));
+ 	}
+ 	lck_mtx_unlock(&modem_l1_lock);
++}
++
++/*
++ * READY 超时现场只读快照：SMP2P out(428) 条目值（master-kernel/ipa）与 MSS/QDSP6SS 寄存器窗口
++ * (0x04080000) 前 0x60 字节。复发时据此判断 TZ 是否放行 modem、modem 是否已开始运行。
++ */
++static __attribute__((noinline)) void
++mpss_m1_timeout_diag(const volatile uint8_t *smem_va, uint32_t smem_sz)
++{
++	struct mpss_smp2p_item ow;
++	struct mpss_iomap map;
++	uint32_t sz = 0U;
++	uint32_t off = mpss_smem_find_item(smem_va, smem_sz, ITEM_SMP2P_MPSS_OUT, &sz);
++
++	memset(&ow, 0, sizeof(ow));
++	int ok = (off != 0U && off <= smem_sz && sz >= SMP2P_OFF_NAME(0) && sz <= smem_sz - off &&
++	    smem_peek_ro(smem_va, smem_sz, off, &ow, sz < (uint32_t)sizeof(ow) ? sz : (uint32_t)sizeof(ow)) &&
++	    ow.magic == SMP2P_MAGIC && (ow.version & 0xffU) == SMP2P_VER_1 &&
++	    ow.total <= 16U && ow.valid <= ow.total);
++	int mk = -1, ia = -1;
++	if (ok) {
++		for (unsigned i = 0U; i < ow.valid; i++) {
++			if (strncmp(ow.entry[i].name, "master-kernel", sizeof(ow.entry[i].name)) == 0) mk = (int)i;
++			if (strncmp(ow.entry[i].name, "ipa", sizeof(ow.entry[i].name)) == 0) ia = (int)i;
++		}
++	}
++	say("mpss-m1:   timeout diag SMP2P out(428) off=0x%x sz=%u ok=%d flags=0x%x valid=%u total=%u "
++	    "master-kernel=%d:0x%x ipa=%d:0x%x\n", off, sz, ok, ow.flags, (unsigned)ow.valid, (unsigned)ow.total,
++	    mk, mk >= 0 ? ow.entry[mk].value : 0U, ia, ia >= 0 ? ow.entry[ia].value : 0U);
++	if (!mpss_iomap_open(&map, 0x04080000ULL, 0x10000U, VM_WIMG_IO)) {
++		say("mpss-m1:   timeout diag MSS regs map failed\n");
++		return;
++	}
++	for (uint32_t o = 0U; o < 0x60U; o += 0x10U) {
++		say("mpss-m1:   timeout diag MSS +0x%02x: %08x %08x %08x %08x\n", o,
++		    rd32(map.va + o), rd32(map.va + o + 4U), rd32(map.va + o + 8U), rd32(map.va + o + 12U));
++	}
++	mpss_iomap_close(&map);
+ }
+ 
+ /* Notify ADSP QMI SSCTL v2 (service 43) of MPSS lifecycle transitions so ADSP tears down
+@@ -14634,6 +14773,7 @@
+ 	}
+ 
+ 	/* ---- Bounded SSR boot / resident / recovery loop ---- */
++	uint32_t ready_timeout_retries = 0U;
+ 	for (uint32_t attempt = 0U; ; attempt++) {
+ 		uint8_t *bounce = NULL;
+ 		int32_t dtb_init = -1, dtb_setup = -1, dtb_auth = 0;
+@@ -14725,6 +14865,16 @@
+ 		ctx->tftp_nf_prev += ctx->tftp_log_flt.notfound_total;
+ 		mpss_tftp_log_filter_reset(&ctx->tftp_log_flt);
+ 		ctx->last_wda_qmap_ver = 0U;
++
++		/* The previous OS/bootloader may have left modem/dtb active or mid-decrypt: force a clean PAS stop first */
++		{
++			uint32_t pre_m_rc = 0U, pre_m_ret = 0U, pre_d_rc = 0U, pre_d_ret = 0U;
++			int32_t pre_m = mpss_pas_prequiesce(MPSS_PAS_CORE, &pre_m_rc, &pre_m_ret);
++			int32_t pre_d = mpss_pas_prequiesce(MPSS_PAS_DTB, &pre_d_rc, &pre_d_ret);
++			say("mpss-m1:   boot #%u PAS pre-quiesce: modem rc=%d(first=%d,retries=%u) dtb rc=%d(first=%d,retries=%u)\n",
++			    attempt, pre_m, (int32_t)pre_m_rc, pre_m_ret,
++			    pre_d, (int32_t)pre_d_rc, pre_d_ret);
++		}
+ 
+ 		/* Record previous SMP2P RESTART_DONE polarity before restart so stale FATAL/READY bits are ignored */
+ 		if (attempt > 0U) {
+@@ -14910,13 +15060,14 @@
+ 		uint32_t diag_last = ~0U, diag_count = 0U;
+ 		uint32_t polls97 = 0U, first97 = ~0U;
+ 		uint64_t diag_next = 0ULL;
++		const uint32_t wait_ms = (attempt == 0U) ? MPSS_M1_READY_WAIT_FIRST_MS : MPSS_L2_READY_WAIT_MS;
+ 		say("D96g handshake ipa=%u wait=%u aop=%u out=%u\n", ipa_en ? 1U : 0U,
+-		    MPSS_L2_READY_WAIT_MS, aop_on ? 1U : 0U, smp2p_out_off != 0U ? 1U : 0U);
++		    wait_ms, aop_on ? 1U : 0U, smp2p_out_off != 0U ? 1U : 0U);
+ 		if (wait_restart_toggle) {
+ 			say("mpss-m1:   boot #%u waiting for SMP2P RESTART_DONE flip (prev=%u ipa_stale=%u prev_ipa=0x%x)\n",
+ 			    attempt, prev_rdone ? 1U : 0U, wait_ipa_stale ? 1U : 0U, prev_ipa_val);
+ 		}
+-		while (now_ms() - t_boot < MPSS_L2_READY_WAIT_MS &&
++		while (now_ms() - t_boot < wait_ms &&
+ 		    __atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) == 0U) {
+ 			struct mpss_smp2p_item in_w;
+ 			uint32_t cur_state = 0U;
+@@ -15040,6 +15191,7 @@
+ 			mpss_read_crash_reason((const volatile uint8_t *)smem_va, smem_sz, crash_buf, sizeof(crash_buf));
+ 			say("mpss-m1:   boot #%u MPSS READY timeout (crash=\"%s\")\n",
+ 			    attempt, crash_buf[0] ? crash_buf : "(none)");
++			mpss_m1_timeout_diag((const volatile uint8_t *)smem_va, smem_sz);
+ 			if (ctx->ipa_hw_started) {
+ 				hakios_ipa_dump_fault_regs("ready_timeout");
+ 			}
+@@ -15844,8 +15996,22 @@
+ 				    ctx->ssr_tr.window_restarts, t_m1_start, 0ULL, efs_ready,
+ 				    ctx->proxy_tr.held_mask, false, ready_ms, fatal, crash_buf);
+ 				(void)mpss_m1_wait_ms_leeway(backoff_ms, 0U);
++				continue;
++			}
++		} else if (ready_ms < 0) {
++			bool stop_req = (__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) != 0U);
++			if (!stop_req && shut_core == 0 && shut_dtb == 0 && pas_core_dtb_clear &&
++			    dsm_unassigned_ok && ready_timeout_retries < MPSS_M1_READY_TIMEOUT_RETRY_MAX) {
++				ready_timeout_retries++;
++				say("mpss-m1:   boot #%u READY timeout retry %u/%u (shut=%d/%d dsm=%u)\n",
++				    attempt, ready_timeout_retries, MPSS_M1_READY_TIMEOUT_RETRY_MAX,
++				    shut_core, shut_dtb, dsm_unassigned_ok ? 1U : 0U);
++				sleep_ms(200);
+ 				continue;
+ 			}
++			say("mpss-m1:   boot #%u READY timeout retries exhausted (%u/%u shut=%d/%d dsm=%u)\n",
++			    attempt, ready_timeout_retries, MPSS_M1_READY_TIMEOUT_RETRY_MAX,
++			    shut_core, shut_dtb, dsm_unassigned_ok ? 1U : 0U);
+ 		}
+ 		break;
+ 	}

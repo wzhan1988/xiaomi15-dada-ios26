@@ -606,4 +606,71 @@ cmdline 893 B（与 test22 相同，仅 `loader_return_after=220`）。日志 `l
 
 分析脚本：`rhythm.py`（`tl:` 时间线归因，含 GPU 提交/耗时与 surface 对照）、`panel1to1.py`（1:1/条带逐帧内容与时间标签）；
 本轮内核改动补丁：`gpusubmit_trace.patch`。
-交付 poster 盘未改动，仍是 v97l5；本轮均为临时镜像取证，未把任何状态标记置真。
+交付 poster 盘随后在结论 19 更新为 v97l6；本轮均为临时镜像取证，未把任何状态标记置真。
+
+### 结论 19：基带偶发「MPSS READY timeout」的排查与 MPSS 启动健壮化（v97l6，2026-12-25）
+
+失败指纹（v97l5 交付镜像，偶发/经常不识别 SIM、无信号）：
+- `D96g rx ms=0 status=1 bytes=0`：整个等待期 modem 从未创建 SMP2P in item 435；
+- `D97b handshake polls=889 first_item_ms=-1 ready_ms=-1 mask=0x3f`、
+  `boot #N MPSS READY timeout (crash="(none)")`、`mpss-ipa: fault_dump(ready_timeout)`、
+  `D96h timeout count=4`；之后没有任何 rmtfs OPEN / EFS / 网络注册 / SIM 日志。
+- 成功 boot 的对应日志（`D96g rx … slave=1 state=0x4` → READY、`D96h directory ready`、
+  `rmtfs OPEN`、`EFS golden fsg`、`D96i net reg` / `sim`）在失败 boot 中全部缺失。
+- 已排除：TZ 所有 PAS 调用 rc=0/ans=0、固件 carveout 写入 FNV 跨 boot 一致、EFS 正常
+  （失败时根本没走到 rmtfs/EFS）、Android 侧基带/SIM 正常。
+
+复现尝试（本次）：
+- 2026-12-25 05:46 起，用 m1fix2 测试盘（ipa=1）与 noipa 测试盘（ipa=0）交替 A/B 共 12 轮
+  （a3..a9 / b3..b9），加上此前 check 系列共 20+ 轮 Android→loader→poster，全部 `MPSS READY in`，
+  0 次超时；覆盖 Android 冷机 24.6°C 到 40°C（电池）/ cpu 83°C / mdmss ~65°C、vbat 4.24→3.90 V。
+  温度、电量、IPA 均不能解释 04:04–05:37 的失败簇；历史统计 ipa=1 约 17 成功 / 7 失败、
+  ipa=0 约 8 成功 / 0 失败，Fisher 检验不显著。
+- 结论：本次环境下根因**无法复现**（历史只在特定时段聚簇，属低频偶发）。
+
+与官方内核对比（dada-v-oss：`q6v5_pas.c` / `q6v5.c` / `smp2p.c` / `mdt_loader.c`）：
+- `sun_mpss_resource` 无 `proxy_pd_names`、`uses_elf64=true`、`dma_phys_below_32b=true`；
+- `adsp_start` 顺序（prepare → DSM assign → pd/clk/regulator → dtb `PAS_AUTH_AND_RESET(0x26)` →
+  modem init_image + mem_setup + load → `PAS_AUTH_AND_RESET(4)` → `wait_for_start(5000)`）
+  与本实现顺序一致；SMP2P in(435) 由 modem 创建，AP 只查找，没有其它 AP→modem 启动交握；
+- 实机确认 -3145800 = 0xFFCFFFB8 是 TZ 对「该 PAS 未激活/空闲」的返回（所有全新 boot 的
+  attempt #0 都如此），并不是「解密忙」；旧 pre-quiesce 每次都空转 50×100ms×2 = 10 秒。
+
+改动（补丁 `modem_mpss_ready_fix.patch`，合并 m1fix1+m1fix2+m1fix3，基线为 v97l5 的
+`bsd/dev/hakios_nx789j_modem.c`）：
+1. `mpss_pas_prequiesce()`：仅当本内核 `mpss_pas_active_mask` 仍置着对应 PAS 位时才轮询 -3145800，
+   PAS 空闲时一次返回（每个新 boot 少等 10 s，不再把「空闲」当「解密中」）。
+2. attempt #0 的 SMP2P READY 等待 10 s → 20 s（`MPSS_M1_READY_WAIT_FIRST_MS`），重试轮仍 10 s；
+   避免 modem 首次冷启动（EFS/校准读取）慢于 10 s 时被超时关断误杀。
+3. READY 超时（非 crash/fatal/ssreq，且关断与 DSM 归还都成功）时在同一 boot 内重试：
+   完整 teardown（PAS shutdown core+dtb、DSM 归还、proxy 释放、AOP off、IPA post-shutdown、
+   TCSR lock、DHMS）→ 重新 pre-quiesce / DSM assign / proxy / AOP on / SMP2P / IPA SSR /
+   重载 dtb+modem，最多 2 次（`MPSS_M1_READY_TIMEOUT_RETRY_MAX`），不受 `mpss_ssr_max=0` 影响。
+4. READY 超时只读现场：`mpss_m1_timeout_diag()` 打印 SMP2P out(428) 的 master-kernel/ipa 值、
+   MSS 寄存器窗口 0x04080000 前 0x60 字节（QDSP6SS），并保留既有 IPA fault dump。
+5. 加载后读回 carveout FNV-1a（pre-zero / post-load）确认镜像写入与归零完整（m1fix2，仅日志）。
+
+真机验证（m1fix3 测试盘 `/private/tmp/poster-m1fix3.bin`；内核 19,245,984 字节，
+SHA-256 42b486b936c0b95400003c581148a5c4c984d6a54bef6343b827516eeb56239b；
+cmdline 与 v97l5 相同，仅 epoch 刷新）。5 轮 Android → bootloader → dada92-usb loader →
+stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
+- `boot #0 PAS pre-quiesce: modem rc=-3145800(first=-3145800,retries=0) dtb rc=-3145800(first=-3145800,retries=0)`（5/5，不再空转）；
+- `MPSS READY in` 586 / 585 / 605 / 601 / 678 ms；`D97b handshake polls=53/53/54/54/61`，
+  `first_item_ms≈ready_ms`，mask=0x0；
+- `D96i net round=1 reg=2 cs=2 ps=2 rat=8`（m3-2 rat=0：D97i fresh read 晚于 net 轮询，属既有顺序）；
+  `D96i sim round=1 slots=2 card0=1 usim0=7 primary=7`（m3-2 首轮 usim0=1 primary=-1，
+  随后 `D97i fresh read=1 rc=0` 修正，与历史 smoke7 相同既有行为）；
+- m3-1 全链路：`D96h directory ready count=8 mask=0x3f`、`rmtfs OPEN modem_fs1/fs2`、
+  `EFS golden fsg locked read-only post-boot`、
+  `M3 baseband bridge -> modem_ready=1 (+1853 ms, dms/nas/uim/wds/wda/dpm/ipa_rdy 全 1)`、
+  `per-client RPMh proxy drop (handover, prev=0x3f dropped=0x3f rem=0x0)`；其余 4 轮
+  `M3 baseband bridge -> modem_ready=1` 分别 +1934 / +1912 / +1910 / +2119 ms，各模块全 1。
+
+局限：
+- 失败自 05:46 后未再出现，无法证实偶发超时的根因；本次是「减少误杀 + 自动重试 + 复发诊断」的健壮化，
+  不保证根除。若复发，新增 `timeout diag SMP2P out(428) ...` 与 `timeout diag MSS +0x00..+0x50`
+  行可直接判断 TZ 是否放行 modem（428 是否建立、MSS 是否脱离复位）；若仍出现 `retries exhausted`，
+  下一步需要往 TZ/QDSP6 复位握手继续取证。
+- 交付盘 `dsu-kit/dada97i-dsu-poster.bin` 已同步换为 v97l6（同内核 42b486b9…，232,152,984 字节，
+  SHA-256 f850c69f90e8927615db81d66fedb7884254aa1bf8fc9ef730c360ef6296c503，cmdline 仅 epoch 刷新）；
+  未把 `device_tested` / `release_ready` / `complete` 置真。
