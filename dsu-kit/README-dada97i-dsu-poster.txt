@@ -14,11 +14,14 @@ dada97i-dsu-poster.bin 说明
 ios-27.2-on-xiaomi15ultra 修正：补 0x53/0x54=1、0x58/0x59/0x63/0x64=0，去掉 0x52）。
 根盘与 cmdline 不变。
 
+2026-12-24 21:36 更新：内核换为 v97l4（见文末「信号与闪屏修复」），根盘换成
+root-new6（含激活 hook 的新 libredwood26.dylib），cmdline 仍 897 字节仅刷新 epoch。
+
 文件信息
 --------
   文件名   dsu-kit/dada97i-dsu-poster.bin
-  大小     232,152,024 字节
-  SHA-256  96025fd6e2e01760054acc9ad5825ba963f2dc78035f58be8151431f6981e0aa
+  大小     232,152,056 字节
+  SHA-256  33b07afbb96456b15e43e8c1d7c29f6eabb27ab32a363d40c9734f4788360bb6
 
 与 dada97i-dsu-varfix.bin 的差异
 --------------------------------
@@ -152,3 +155,25 @@ dada97i-dsu-poster.bin 与对应 SHA-256 即可）。
   自动有序返回 Android——这不是崩溃。交付盘（本文件对应的 poster.bin）是
   cpus=8、无 loader_return_after，不会自动返回。
 
+
+信号与闪屏修复（2026-12-24 21:36）
+----------------------------------
+内核 v97l4（19,245,056 字节，SHA-256
+66881a3e16449f6d299ee3fccb1e06c14dc5217318ebfa6dc12823a0f4b1afce）包含：
+
+  1. 信号：对照 ios-27.2-on-xiaomi15ultra 补齐激活指示（0x43/0x47 独立于
+     ICCID、0x51 增加 present/imsi1 条件、0x53/0x54=1 等）、UIM CardStatus
+     present 条件（state==1 && card_error==0）与槽位有效标志过滤；新增
+     D96k 诊断（act/b00c/id/u20/cap）。根盘 root-new6 的 libredwood26.dylib
+     增加 SpringBoard SBLockdownManager _setupActivationState hook（状态置 2）。
+     test16/17 实机状态栏显示「中国移动 5G」与信号格。
+  2. 闪屏/上滑闪回/控制中心卡顿：修复 dadascan_zc_slots=3 把 boot framebuffer
+     （slot 2，0xfc800000）提供为零拷贝槽位导致的 panel_busy 永久丢帧。
+     零拷贝槽位固定为 2 个（0xfd500000、0xfe200000），boot framebuffer 只给
+     CPU 合成路径；dadascan_zc_slots>=3 仍接收但保持 2 槽。
+     test17 实机 D93 panel_busy 从 3328 次降为 0，5 秒帧率由 23~60 fps
+     提升到 47~120 fps（多数 120 fps），录制锁屏帧正常显示中国移动 5G。
+
+未验证项：未做上滑/控制中心的人工交互录屏；主屏壁纸（PRPosterRoleBackdrop）
+与高负载图标问题不在本次修复范围。在进一步人工确认前不要把本镜像标记为
+release_ready。

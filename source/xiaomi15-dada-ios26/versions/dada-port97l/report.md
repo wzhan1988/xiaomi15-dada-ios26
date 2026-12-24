@@ -332,4 +332,72 @@ cmdline（897 字节）不变，仅换内核（`dfa8d147…`）。说明与 SHA 
 3. 未上机看到运营商前不要把 `cellular_*`、`device_tested`、`release_ready` 置真；
    `dada97i-daily.bin` 仍为旧盘，需要时可同样用 `root-new5` + 修正版重编内核重做。
 
+### 结论 12：对照 Ultra 补齐激活/卡状态，实机出现运营商与信号（test16）
 
+- SpringBoard 23G90 没有 `SBLockdownManager isActivated`，改为 swizzle
+  `_setupActivationState` 把本地激活状态（+8）置 2（源码快照 `inject26.c`）；
+  日志 `redwood26: SpringBoard: activation state set to 2, setup assistant refused`。
+- `hakios_bb_qmux.c` 对齐 Ultra：`0x43`/`0x47` 独立于 ICCID 发送；`0x51=3`
+  增加 UIM present / imsi1 条件；UIM CardStatus present 需 `state==1 && card_error==0`，
+  并按有效标志 TLV（IND 0x11 / RESP 0x12）清对应槽 pres/ready；读透明非
+  EF_ICCID/EF_IMSI 计 `uim_0020_bad`；新增 `bsp_b00c_req` 与 `uim_cap_*` 计数。
+- `HakiosBaseband.cpp` 的 `D96k` 输出 `act/b00c/id/u20/cap`。
+
+test16 上机（内核 `/private/tmp/rebuilt-kernel-v97l3` + `root-new6.apfs`）：
+
+```
+D96k radio phase=3 act=1/1 b00c=3/5 id=0x1/0x1 u20=18/0/11 cap=4/0/2/2
+D96i net round=3 reg=1 cs=1 ps=1 rat=8
+D96a act=0x4 svc=0x66 card=0x6c slot1=1 slot2=0
+```
+
+录制最后一帧状态栏显示“中国移动 + 信号格 + 电量 89%”。
+
+### 结论 13：闪屏 / 上滑闪回 / 控制中心卡顿的根因与修复（test17）
+
+根因：`hakios_dada_dpu.c` 在 `dadascan_zc_slots=3` 时把 boot framebuffer
+（slot 2，0xfc800000）也提供为零拷贝槽位。启动后 3 个全屏 surface 占满
+slot 0/1/2，boot framebuffer 被活 IOSurface 持有；CPU 合成路径（多层/非零拷贝帧）
+需要 `hakios_dada_scanout_hold_panel()` 抢 `DADA_BOOT_BIT`（slot 2），从此永远失败，
+每帧丢弃并保留上一张零拷贝帧：
+
+```
+MiniIOSurface: zero-copy splash slot 0 at 0xfd500000 / slot1 0xfe200000 / slot2 0xfc800000
+D93 panel_busy=1/384/512/.../3328 keeping previous frame
+```
+
+修复（`hakios_dada_dpu.c.patch`）：零拷贝槽位固定为 `BUFFERS_COPY=2`
+（0xfd500000、0xfe200000），boot framebuffer 永不提供给 IOSurface；
+`dadascan_zc_slots>=3` 仍解析但只打印一次提示并保持 2 槽。2 槽路径在
+`MiniIOMobileFramebuffer` 里本来就有对应处理（`swapWait`/`fb_swap_wait_is_pending`）。
+
+重编并宿主重链内核 `/private/tmp/rebuilt-kernel-v97l4`
+（19,245,056 字节，SHA-256 `66881a3e16449f6d299ee3fccb1e06c14dc5217318ebfa6dc12823a0f4b1afce`）。
+
+test17 上机（内核 v97l4 + `root-new6.apfs`，完整 live 日志）：
+
+```
+ddpu: dadascan_zc_slots=3: keeping 2 slots, the boot framebuffer stays with the CPU
+ddpu: splash buffers 0xfd500000..0xfef00000 armed ... (zc_slots=2)
+MiniIOSurface: zero-copy splash slot 0 at 0xfd500000 / slot 1 at 0xfe200000
+MiniIOMobileFramebuffer: swap 2 is copied by the CPU (surfaces 3 0 0 0)
+```
+
+- `panel_busy=` 0 次（test16 为 3328 次，即 3328 帧被丢）；
+- 5 秒统计从 test16 的 23~60 fps 提升到 47~120 fps（多数 120 fps，
+  驱动约 1.4 ms，0 swap 等 GPU）；
+- 录制最后一帧仍为锁屏，状态栏“中国移动 5G + 信号格 + 电量 90%”；
+  `D96k radio phase=3..4 act=1/0 b00c=2/4 id=0x1/0x1 u20=19/0/15 cap=4/0/2/2`，
+  `D96i net round=3 reg=1 cs=1 ps=1 rat=8`（信号修复保持）。
+
+未验证项：未做实机上滑/控制中心的人工交互录屏；因此仍不把
+`device_tested`、`release_ready`、`complete` 置真。
+
+### 固化（结论 12/13 之后）
+
+交付 poster 盘重做为 232,152,056 字节（SHA-256
+`33b07afbb96456b15e43e8c1d7c29f6eabb27ab32a363d40c9734f4788360bb6`）：
+内核换成 v97l4（`66881a3e…`），根盘换成 `root-new6.apfs`
+（212,905,984 字节，含激活 hook 更新后的 `libredwood26.dylib`），cmdline 仍为
+897 字节（仅刷新 `epoch`）。记录同步更新为
+`dsu-kit/README-dada97i-dsu-poster.txt`、`dsu-kit/SHA256-dada97i-dsu-poster.txt`。
