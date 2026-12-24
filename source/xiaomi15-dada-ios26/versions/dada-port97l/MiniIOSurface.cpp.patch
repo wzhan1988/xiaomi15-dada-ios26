@@ -1,0 +1,22 @@
+--- a/iokit/Kernel/MiniIOSurface.cpp	2026-12-23 20:19:16
++++ b/iokit/Kernel/MiniIOSurface.cpp	2026-12-24 22:42:40
+@@ -760,7 +760,8 @@
+ 	}
+ 
+ 	bool useSplashZc = false; uint64_t splashPa = 0; uint8_t * splashKva = NULL; uint32_t splashCap = 0; int splashSlot = -1;
+-	if (wrapped == NULL && planeCount == 0 && bpe == 4 && format == 0x42475241u && offset == 0) {
++	if (wrapped == NULL && planeCount == 0 && bpe == 4 && format == 0x42475241u && offset == 0 &&
++	    dictNumber(props, "HakiosNoSplashZeroCopy", 0) == 0) {
+ 		char zcProc[32] = ""; uint64_t gpuMapped64 = round_page_64((uint64_t) alloc + 4ull * (uint64_t) bpr) + PAGE_SIZE;
+ 		proc_selfname(zcProc, sizeof(zcProc));
+ 		if (strcmp(zcProc, "backboardd") == 0 && gpuMapped64 <= 0xffffffffull &&
+@@ -994,6 +995,9 @@
+ 	n = OSNumber::withNumber(width, 32); props->setObject("IOSurfaceWidth", n); n->release();
+ 	n = OSNumber::withNumber(height, 32); props->setObject("IOSurfaceHeight", n); n->release();
+ 	n = OSNumber::withNumber(pixelFormat, 32); props->setObject("IOSurfacePixelFormat", n); n->release();
++	/* The framebuffer's own default surface is never scanned out zero-copy, and it
++	 * used to take a splash slot from the surfaces CoreAnimation swaps in. */
++	n = OSNumber::withNumber(1, 32); props->setObject("HakiosNoSplashZeroCopy", n); n->release();
+ 	s = surfaceCreate(props, &error);
+ 	props->release();
+ 	return s;

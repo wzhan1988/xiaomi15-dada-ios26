@@ -185,3 +185,33 @@ release_ready。
   D96i net round=3 reg=1 cs=1 ps=1 rat=8
   redwood26: SpringBoard: activation state set to 2, setup assistant refused
   日志中 panel_busy= 为 0 次。
+
+闪屏残余修复（2026-12-24 22:42，v97l5）
+---------------------------------------
+现象：v97l4 固定 2 槽后 `panel_busy` 已为 0，但仍有闪屏；原因是
+`IOMobileFramebuffer::defaultSurface()` 通过 `MiniIOSurfaceCreateSimple()`
+创建的内核默认表面（sid 2）也满足零拷贝资格，占用了 slot 1。CoreAnimation
+真正交替显示的是 sid 1 和 sid 3，sid 3 无槽可用后回退到 show() 的 CPU
+单缓冲写 boot framebuffer，导致画面撕裂/闪屏。
+
+修复（`versions/dada-port97l/MiniIOSurface.cpp.patch`）：
+`MiniIOSurfaceCreateSimple()` 给默认表面加 `HakiosNoSplashZeroCopy=1`，
+`surfaceCreate()` 零拷贝资格判断中要求该键为 0，默认表面不再抢占 splash 槽。
+
+内核 v97l5（19,245,088 字节，SHA-256
+0906725d20753ca7b966e0d1716aa1477e7976392b5d329e02165386c146cbbd）。
+
+test18 上机（v97l5 + root-new6，poster 同参数，无 cpus=1/自动返回）：
+  MiniIOSurface: zero-copy splash slot 0 at 0xfd500000 (13139968 bytes)
+  MiniIOSurface: zero-copy splash slot 1 at 0xfe200000 (13139968 bytes)
+  （slot 1 由第二个 13139968 字节显示表面占用，不再是 12828672 字节的默认表面）
+  MiniIOMobileFramebuffer: 601/1201/1801/2401/3001/3601/4201/4801 frames shown
+  - 全部 zero-copy，surface 1 与 surface 3 交替；ddpu: 5121 frames flipped
+  (5121 zero-copy, 2 not taken within 40 ms)；panel_busy= 0 次；约 108~120 fps。
+
+当前交付 poster 盘（232,152,088 字节，SHA-256
+a1e8d62534d46a4c1ef91ce488576c0e328e00fd1ee83bc79bd4192c7ad0fedc）：
+内核 v97l5（0906725d…）+ root-new6.apfs + 897 字节 cmdline（仅刷新 epoch）。
+
+未验证项：仍未做人手上滑/控制中心人工交互录屏；在人工确认前不要把本镜像
+标记为 release_ready。

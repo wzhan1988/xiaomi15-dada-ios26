@@ -406,3 +406,50 @@ MiniIOMobileFramebuffer: swap 2 is copied by the CPU (surfaces 3 0 0 0)
 （212,905,984 字节，含激活 hook 更新后的 `libredwood26.dylib`），cmdline 仍为
 897 字节（仅刷新 `epoch`）。记录同步更新为
 `dsu-kit/README-dada97i-dsu-poster.txt`、`dsu-kit/SHA256-dada97i-dsu-poster.txt`。
+
+### 结论 14：残余闪屏根因——默认表面抢占第二个零拷贝槽（test18）
+
+v97l4 固定 2 槽后 `panel_busy` 已为 0，但 2 槽中有一个被
+`IOMobileFramebuffer::defaultSurface()` 通过 `MiniIOSurfaceCreateSimple()`
+创建的默认表面（sid 2，1200x2670，12828672 字节）占用。CoreAnimation
+实际交替提交显示的是 sid 1 和 sid 3（各 13139968 字节）；sid 3 无槽可用后
+`scanout` 走路径 2 失败，落回 `show()` 的 CPU 合成单缓冲写 boot framebuffer，
+画面因此仍有撕裂/闪屏。
+
+修复（`MiniIOSurface.cpp.patch`，源码快照 `MiniIOSurface.cpp`）：
+- `MiniIOSurfaceCreateSimple()` 给默认表面设置 `HakiosNoSplashZeroCopy=1`；
+- `surfaceCreate()` 的零拷贝资格判断要求该键为 0，默认表面不再申请 splash 槽。
+
+重编并宿主重链内核 `/private/tmp/rebuilt-kernel-v97l5`
+（19,245,088 字节，SHA-256 `0906725d20753ca7b966e0d1716aa1477e7976392b5d329e02165386c146cbbd`）。
+
+test18 上机（内核 v97l5 + `root-new6.apfs`，poster 同参数、无 `cpus=1`）：
+
+```
+ddpu: dadascan_zc_slots=3: keeping 2 slots, the boot framebuffer stays with the CPU
+MiniIOSurface: zero-copy splash slot 0 at 0xfd500000 (13139968 bytes)
+MiniIOSurface: zero-copy splash slot 1 at 0xfe200000 (13139968 bytes)
+MiniIOMobileFramebuffer: swap 1 (#0): surfaces 1 0 0 0 ... 1 frames shown (1 zero-copy, pipe 1)
+MiniIOMobileFramebuffer: 601 frames shown (601 zero-copy, pipe 601), surface 1
+MiniIOMobileFramebuffer: 1201 frames shown (1201 zero-copy, pipe 1201), surface 3
+... 1801/2401/3001/3601/4201/4801 frames shown，全部 zero-copy，surface 1/3 交替
+ddpu: 5121 frames flipped (5121 zero-copy, 2 not taken within 40 ms)
+```
+
+- 两个槽分别由 sid 1、sid 3 占用（大小均为 13139968 字节），默认表面不再占槽；
+- 稳定态 `frames shown` 每约 5 秒 600 帧，全部 zero-copy，surface 1 与 3 交替；
+- `panel_busy=` 0 次；5 秒统计约 108~120 fps；
+- 启动初期有一次 `swap 3 is copied by the CPU (surfaces 4 0 0 0)`（三缓冲过渡），
+  随后 CoreAnimation 稳定在 sid 1/3 双缓冲零拷贝，无持久 CPU 回退。
+
+未验证项：仍无人工上滑/控制中心交互录屏；不把 `device_tested`、`release_ready`、
+`complete` 置真。
+
+### 固化（结论 14 之后）
+
+交付 poster 盘重做为 232,152,088 字节（SHA-256
+`a1e8d62534d46a4c1ef91ce488576c0e328e00fd1ee83bc79bd4192c7ad0fedc`）：
+内核换成 v97l5（`0906725d…`），根盘仍为 `root-new6.apfs`，cmdline 897 字节
+（仅刷新 `epoch`）。同步更新 `dsu-kit/README-dada97i-dsu-poster.txt`、
+`dsu-kit/SHA256-dada97i-dsu-poster.txt`，并保存 `MiniIOSurface.cpp` 与
+`MiniIOSurface.cpp.patch`。
