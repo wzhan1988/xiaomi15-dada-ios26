@@ -228,7 +228,24 @@ source/xiaomi15-dada-ios26/tools/host-relink-kernel.sh /private/tmp/rebuilt-kern
 193 帧（402×890，`logs/run-rebuilt-src8/rec7.bin`，207,156,196 字节），最后一帧就是
 iOS 锁屏：状态栏绿色充电电池 90%、中文日期「12月15日周二 · 丙午年冬月初七」、
 大时钟 04:40、底部「向上轻扫以打开」和 Home 指示条——见
-[`img/xnu-rebuilt-lockscreen.png`](img/xnu-rebuilt-lockscreen.png)。
+[`img/xnu-rebuilt-lockscreen.png`](img/xnu-rebuilt-lockscreen.png)。这张锁屏背景是黑的，
+因为 test4~test7 的镜像都是基于 `dsu-kit/dada97i-dsu-varfix.bin` 打包的，它的 RAM 盘里没有
+PosterBoard 注入库（`/redwood/r4` 的 `inject_poster26`），所以没有渐变墙纸；与内核无关。
+
+### 墙纸恢复：改用 poster 盘的 RAM 盘重打包（2026-12-24 15:30）
+
+按 `dsu-kit/README-dada97i-dsu-poster.txt`（poster 盘与 varfix 盘内核相同，差异只在
+`fbwidth=1200` 与 RAM 盘新增的 `/redwood/r1~r4`、505 B `/etc/inject.conf`），用 poster 盘的
+RAM 盘和 cmdline（保留它原有的 `fbwidth=1200`、`dadagpu_preempt=0` 等）加上宿主重链内核重新
+打包 test8（`/private/tmp/dada97i-rebuilt-src-test8.bin`，99,236,792 B，SHA-256
+`9e03bb73…1b941b5`；cmdline 追加 `cpus=1 loader_log_tail=23000 loader_return_after=125
+rec_secs=6 rec_start=80 rec_mb=480`）。上机后取回录制 120 帧（400×890，
+`logs/run-rebuilt-src9/rec8.bin`，128,160,992 字节），锁屏已有紫蓝渐变墙纸、电池 95%、
+04:40——见 [`img/xnu-rebuilt-lockscreen-wallpaper.png`](img/xnu-rebuilt-lockscreen-wallpaper.png)。
+之后 `fastboot -s xnuloader reboot` 回 Android（电量 97%，27.0 °C）。
+
+（观察：poster 盘下锁屏底部的「向上轻扫以打开」提示文字未出现，仅有 Home 指示条；
+test7 的 varfix 盘有该文字。不影响壁纸，待后续排查 PosterBoard/SpringBoard 的注入差异。）
 
 ## 6. 后续
 
