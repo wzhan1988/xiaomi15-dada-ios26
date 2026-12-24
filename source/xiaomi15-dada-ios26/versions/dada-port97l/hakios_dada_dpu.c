@@ -100,7 +100,7 @@ static struct {
 	uint32_t display_owned, after_latch; /* display thread, pending flips retired before reuse */
 	int copy_next;
 	bool splash_nc_armed, zc_nc_warned;
-	uint64_t shows, waits_long, zc_shows;
+	uint64_t shows, waits_long, zc_shows, released_live;
 	bool sample_latch;
 	bool pending;                   /* a flip kicked and not yet seen taken (dadascan_async) */
 } sc;
@@ -548,7 +548,23 @@ void hakios_dada_scanout_release_slot(int slot);
 void hakios_dada_scanout_release_slot(int slot)
 {
 	if (slot < 0 || (uint32_t)slot >= sc.zc_slots) return;
-	__atomic_fetch_and(&sc.zc_claimed, ~(1u << (uint32_t)slot), __ATOMIC_RELEASE);
+	uint32_t bit = 1u << (uint32_t)slot;
+	/*
+	 * The surface may be freed before the flip away from its slot has latched (a new surface on every app switch).
+	 * Handing the memory straight back lets the next surface draw into what the display is reading: the picture
+	 * changes under the scan. Keep the slot until that flip is taken (dada_drop_display_except in await_scanout_flush).
+	 */
+	if (__atomic_load_n(&sc.pending, __ATOMIC_ACQUIRE) &&
+	    (int)__atomic_load_n(&sc.shown, __ATOMIC_ACQUIRE) == slot) {
+		__atomic_fetch_or(&sc.display_owned, bit, __ATOMIC_ACQ_REL);
+		sc.released_live++;
+		if (sc.released_live <= 8 || sc.released_live % 256 == 0) {
+			say("slot %d freed while the display still shows it; kept until the next flip (%llu times)\n",
+			    slot, sc.released_live);
+		}
+		return;
+	}
+	__atomic_fetch_and(&sc.zc_claimed, ~bit, __ATOMIC_RELEASE);
 }
 
 bool hakios_dada_scanout_wait_latch(uint32_t limit_us);
@@ -591,6 +607,10 @@ bool hakios_dada_scanout_present_slot(int slot, uint32_t stride, uint32_t w, uin
 		wr(b + SSPP_SRC_XY, sy << 16 | sx);
 		wr(b + SSPP_OUT_SIZE, rows << 16 | sw);
 		wr(b + SSPP_OUT_XY, oy << 16 | ox);
+	}
+	sc.sample_latch = scan_latch_stride != 0u && (sc.shows % scan_latch_stride == 0u);
+	if (sc.sample_latch) {
+		sc.programmed_at = mach_absolute_time();
 	}
 	kick();
 	sc.stride = stride; sc.w = w; sc.h = h;

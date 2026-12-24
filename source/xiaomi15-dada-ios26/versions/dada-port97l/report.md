@@ -453,3 +453,35 @@ ddpu: 5121 frames flipped (5121 zero-copy, 2 not taken within 40 ms)
 （仅刷新 `epoch`）。同步更新 `dsu-kit/README-dada97i-dsu-poster.txt`、
 `dsu-kit/SHA256-dada97i-dsu-poster.txt`，并保存 `MiniIOSurface.cpp` 与
 `MiniIOSurface.cpp.patch`。
+
+### 结论 15：残余闪屏取证——不在翻转时机或 CPU 回退（v97l6，test19/test21）
+
+v97l5 后仍有「不规则、但明显变少」的轻微闪烁，集中出现在滑动桌面/翻页与切换 App、多任务。
+为区分「驱动层撕裂」与「内容/节奏问题」，在 `hakios_dada_dpu.c` 加了两个观测点（源码与补丁已更新）：
+
+1. `hakios_dada_scanout_present_slot()` 也按 `dadascan_latch_stride` 采样翻转被取走的时刻：
+   `ddpu: latch: flip=N observed_us=… age_us=… frame=… line=…`。
+2. `hakios_dada_scanout_release_slot()`：若释放时该槽正是屏幕在扫的槽且翻转尚未取走，则把这一位留在
+   `display_owned`，等下一次 `await_scanout_flush()` 再归还，防止「新表面写进正在扫描的内存」。
+   触发时会打印 `slot N freed while the display still shows it; kept until the next flip`。
+
+内核 v97l6：19,245,128 字节，SHA-256
+`f97fac6d8fce7da58fdc72531b93c8b9937f9c5fcf09927cbe363c682585cff5`。
+
+上机（test19：`dadascan_latch_stride=1`；test21：`rec_secs=12 rec_start=20 loader_return_after=170`）：
+
+- 锁存行号分布（手机滑动期间 3811 次采样）：<200 行 1419 次、200-600 行 2279 次、600-1400 行 113 次、
+  1400 行以上 0 次。即 97% 的翻转在帧起始 2 ms 内被取走，没有中段撕裂缝。
+- `slot … freed while the display still shows it` 0 次：桌面滑动与切换 App 期间没有「槽位提前归还」的竞争；
+  该保护只作为防御保留。
+- `frames shown` 全程 `zero-copy`（`pipe` 数相等），`copied by the CPU` 0 次，`panel_busy` 0 次。
+- 手势期间帧间隔：95% 在 13~18 ms 以内（约 100-120 fps），偶发 30-81 ms 的单帧空档。
+- 屏幕录制（400x890，471 帧，8.36 s）逐帧检查：4 个 surface id 轮换（1/3/4/14），同一帧会在 1-3 ms 内
+  以两个 sid 各记录一次（像素差仅状态栏几个点）；无黑帧、无整屏跳变，抽取的大变化帧（翻页、App 打开动画）
+  目视没有横向撕裂或缺行；整段约 56 fps。
+
+结论：残余闪烁不是「翻转锁存在帧中段」「CPU 合成回退」或「槽位被抢」造成的；驱动层没有撕裂证据。
+剩下的可疑点转为帧节奏（过渡动画里偶发的 30-81 ms 空档，会让翻页/App 打开看起来「闪一下」）
+与面板级表现（亮度/PWM），需要另外的取证手段（例如在过渡动画期间对同一段做 1:1 分辨率录制）。
+
+test19/test21 用的 v97l6 只多了上述观测点与防御，不影响画面；交付 poster 盘仍是 v97l5。
