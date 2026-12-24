@@ -1,0 +1,95 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -225,8 +225,11 @@
+  * before it are there. The header ("RWREC003") says where the oldest frame is (frames are all
+  * the same size, one after the other) and when the recording began, in the kernel's time, for the
+  * frames to be matched with what the window server's per-frame lines (glframes=1,
+- * userland/src/eagl.c) say. rec_step=N (2 to 8, default 3) keeps one pixel of every N instead of 3:
+- * N = 4 holds 1.8 times as many frames, 6 four times. The memory is taken from the system's for the
++ * userland/src/eagl.c) say. rec_step=N (1 to 8, default 3) keeps one pixel of every N instead of 3:
++ * N = 4 holds 1.8 times as many frames, 6 four times; N = 1 keeps every pixel of the frame as it is
++ * (1200 x 2670, 9.2 MB a frame) for looking at a frame's own rows, a seam in it or a picture that
++ * changed under the display: 480 MB is then 52 frames, a little under half a second at 120 Hz. The
++ * memory is taken from the system's for the
+  * whole run: 640 MB of it under a long session of applications had iOS killing processes for
+  * memory, SpringBoard and the window server among them (two respring in one run); 256 did not.
+  */
+@@ -235,6 +238,14 @@
+ static TUNABLE(uint32_t, gRecMegabytes, "rec_mb", 480);
+ static TUNABLE(uint32_t, gRecRing, "rec_ring", 0);
+ static TUNABLE(uint32_t, gRecStep, "rec_step", 3);
++/*
++ * Boot-args rec_top=Y [rec_rows=N]: the recording keeps row Y and the N below it, and no others. A whole
++ * 1200 x 2670 frame is 9.2 MB: copied once a frame in the presenter, it took the frames down to 8.6 a
++ * second (rec_step=1, 2026-12-25), so the picture it kept was not the one being looked at. 320 rows
++ * (1.1 MB a frame) leave the presenter at the panel's own rate and show a frame's rows as they are.
++ */
++static TUNABLE(uint32_t, gRecTop, "rec_top", 0);
++static TUNABLE(uint32_t, gRecRows, "rec_rows", 0);
+ /* Optional minimum time between recorded composition samples. */
+ static TUNABLE(uint32_t, gRecIntervalMs, "rec_interval_ms", 0);
+ static TUNABLE(uint32_t, gDiff, "fb_diff", 0);
+@@ -317,9 +328,23 @@
+ static inline uint32_t
+ recStep(void)
+ {
+-	return gRecStep >= 2 && gRecStep <= 8 ? gRecStep : 3;
++	return gRecStep >= 1 && gRecStep <= 8 ? gRecStep : 3;
+ }
+ #define REC_STEP        recStep()
++/* Which pixel of each REC_STEP is kept: the middle one, or the first when all of them are. */
++#define REC_OFF         (REC_STEP / 2)
++static inline uint32_t
++recTop(uint32_t height)
++{
++	return gRecTop < height ? gRecTop : 0;
++}
++static inline uint32_t
++recRows(uint32_t height)
++{
++	uint32_t top = recTop(height), rows = gRecRows != 0 ? gRecRows : height - top;
++
++	return top + rows <= height ? rows : height - top;
++}
+ 
+ struct rec_header {
+ 	char     magic[8];              /* "RWREC003" */
+@@ -989,13 +1014,13 @@
+ 			bzero(header, sizeof(*header));
+ 			memcpy(header->magic, "RWREC003", 8);
+ 			header->width = fWidth / REC_STEP;
+-			header->height = fHeight / REC_STEP;
++			header->height = recRows(fHeight) / REC_STEP;
+ 			loader_recording[0] = memory->getPhysicalSegment(0, NULL);
+ 			loader_recording[1] = fRecUsed;
+ 			loader_recording[2] = (uint64_t) (uintptr_t) fRecBase;
+-			IOLog("MiniIOMobileFramebuffer: recording %u s of the screen at %ux%u from second %u, into %u MB at %#llx%s\n",
+-			    gRecSeconds, header->width, header->height, gRecStart, gRecMegabytes, loader_recording[0],
+-			    gRecRing ? ", the last of it kept (rec_ring)" : "");
++			IOLog("MiniIOMobileFramebuffer: recording %u s of the screen at %ux%u from row %u (one pixel of every %u), "
++			    "from second %u, into %u MB at %#llx%s\n", gRecSeconds, header->width, header->height, recTop(fHeight),
++			    REC_STEP, gRecStart, gRecMegabytes, loader_recording[0], gRecRing ? ", the last of it kept (rec_ring)" : "");
+ 		} else {
+ 			IOLog("MiniIOMobileFramebuffer: no memory for a recording of %u MB\n", gRecMegabytes);
+ 		}
+@@ -1056,6 +1081,7 @@
+ 		fRecWrapped = true;
+ 	}
+ 	frame = (struct rec_frame *) (fRecBase + fRecUsed);
++	const uint32_t top = recTop(fHeight);
+ 	/*
+ 	 * (dada: the surface it came from and the low bits of its last GPU submission ride in the time's top bits -- a run is far
+ 	 * shorter than 2^40 ns -- for telling which buffer a frame that flickers was: tools/recording.py writes them to tags.txt)
+@@ -1063,10 +1089,10 @@
+ 	frame->nanoseconds = (since_start & ((1ull << 40) - 1)) | (uint64_t) (s->sid & 0xffff) << 40 | (uint64_t) (s->drawn & 0xff) << 56;
+ 	to = (uint8_t *) (frame + 1);
+ 	for (uint32_t y = 0; y < header->height; y++) {
+-		const uint32_t * from = (const uint32_t *) (s->pixels() + (size_t) (y * REC_STEP + 1) * s->info.bytesPerRow);
++		const uint32_t * from = (const uint32_t *) (s->pixels() + (size_t) (top + y * REC_STEP + REC_OFF) * s->info.bytesPerRow);
+ 
+ 		for (uint32_t x = 0; x < header->width; x++) {
+-			uint32_t pixel = from[x * REC_STEP + 1];        /* B G R A in memory */
++			uint32_t pixel = from[x * REC_STEP + REC_OFF];  /* B G R A in memory */
+ 
+ 			*to++ = (uint8_t) (pixel >> 16);
+ 			*to++ = (uint8_t) (pixel >> 8);
