@@ -393,6 +393,11 @@ MiniIOMobileFramebuffer: swap 2 is copied by the CPU (surfaces 3 0 0 0)
 未验证项：未做实机上滑/控制中心的人工交互录屏；因此仍不把
 `device_tested`、`release_ready`、`complete` 置真。
 
+交付 poster 盘冒烟（2026-12-24 21:39，直接 stage `dsu-kit/dada97i-dsu-poster.bin`，cpus=8）：
+`ddpu: ... keeping 2 slots`、`zc_slots=2`、`panel_busy=` 0 次；
+`D96k radio phase=3 act=1/0 b00c=3/5 id=0x1/0x1 u20=18/0/14 cap=4/0/2/2`；
+`D96i net round=3 reg=1 cs=1 ps=1 rat=8`；SpringBoard 激活状态置 2。
+
 ### 固化（结论 12/13 之后）
 
 交付 poster 盘重做为 232,152,056 字节（SHA-256

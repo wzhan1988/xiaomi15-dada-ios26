@@ -177,3 +177,11 @@ dada97i-dsu-poster.bin 与对应 SHA-256 即可）。
 未验证项：未做上滑/控制中心的人工交互录屏；主屏壁纸（PRPosterRoleBackdrop）
 与高负载图标问题不在本次修复范围。在进一步人工确认前不要把本镜像标记为
 release_ready。
+
+交付盘冒烟（2026-12-24 21:39，直接 stage 本 poster.bin，cpus=8）：
+  ddpu: dadascan_zc_slots=3: keeping 2 slots, the boot framebuffer stays with the CPU
+  ddpu: splash buffers 0xfd500000..0xfef00000 ... (zc_slots=2)
+  D96k radio phase=3 act=1/0 b00c=3/5 id=0x1/0x1 u20=18/0/14 cap=4/0/2/2
+  D96i net round=3 reg=1 cs=1 ps=1 rat=8
+  redwood26: SpringBoard: activation state set to 2, setup assistant refused
+  日志中 panel_busy= 为 0 次。
