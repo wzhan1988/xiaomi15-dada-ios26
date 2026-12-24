@@ -132,6 +132,8 @@ poster 盘（`root-new3.apfs`，来自 v97i-root3）没有
 
 ### 结论 7：补进 Mav25 固件后基带全链路就绪，但 CommCenter 的 Sahara HELLO 没有应答
 
+（本节现象后来由结论 8 定位：不是内核，是根盘缺 `apticket.der`；此处保留现场记录。）
+
 把桥接盘里的 `/726564…/usr/local/standalone/firmware/Baseband/Mav25`（27 个文件，
 含 `Info.plist`、`bbcfg.mbn`、`qdsp6sw.mbn`，共 197 MB）复制进 poster 根
 `/private/tmp/v97i-root3`，用
@@ -178,27 +180,65 @@ D96j local phase=1 ... clients=71 ctl_reqs=149 ... qmux1_tx=541 qmux1_rx=268
 D97i status phase=2 ... reads=1 ... attempted=1 response=1 result=0 error=0 gate=0
 ```
 
-两次的唯一实质差别是内核：V97k 是交付 V97i 内核 + 二进制诊断桩，本轮是源码重编内核
-（宿主 `ld` 重链，SHA `68a0d380…`）。也就是说，**重编内核的虚拟基带没有把 Sahara
-HELLO 的应答交回 CommCenter**（`D97f requests=0`、`D97d reads=0`，一个应答卡在
-`queued=1`），CommCenter 重试 16 次后放弃，于是没有 QMUX、没有 `uim_0020`，
-`mpss_bb_uim_prov_req` 一直为 0，D97i 的三次 fresh read 也就从未发出。
-这不是激活指示 TLV 的问题——本轮 builder 的 `0x50=3/0x52` 修复还没被用到。
+两次的差别不在内核，而在**根盘**——见下面结论 8，问题已定位并修复。
 
 同时确认两点：poster 根盘只加 197 MB 固件后从 80 MB 涨到 213 MB，上机加载、进桌面都正常；
 `bb_fake_boot=1` 的旁路镜像（`test7`）上机后日志里完全没有 `mpss-*`/`D97*` 行，不能作为
 绕过 Sahara 的捷径，本轮不采用。
 
+### 结论 8：Sahara 无应答的真因是 poster 根盘缺 `apticket.der`（已修复）
+
+用重编内核分别配两种根盘做对照（同一 cmdline、同一次干净上电）：
+
+| 根盘 | `D97d sahara` | `D97f exchange` | `D96j local` | `D97g qmux` |
+|---|---|---|---|---|
+| poster（`root-new4`，只有固件） | hello=16 **reads=0** queued=1 | **requests=0** | clients=0 qmux1_tx=0 | matched=1 其余 0 |
+| 桥接盘（`dada-bridge-diag2-ram.img`） | hello=11 reads=44 pops=44 queued=0 | done=11 | clients=70 qmux1_tx=964 | forwarded/assigned 有值 |
+
+所以不是重编内核的虚拟基带坏了，而是 poster 根盘缺东西。逐文件比对
+`/private/tmp/dada-bridge-diag-tree` 与 `/private/tmp/v97i-root3` 后只有三处差异：
+`<uuid>/System/Library/Caches/apticket.der`（150 B）、两个诊断用
+`LaunchDaemons/com.redwood.{netdiag,smoke}.plist`（桥接盘独有），以及 poster 盘独有
+`r1~r4` 注入库。把那张 150 字节的 `apticket.der`（SHA-256
+`7962fd11d46c2eea8b70862bdee4cfda12b6c604d5080da43ccd1298890b009c`）按同样路径
+加进 poster 根并重做根盘（`root-new5.apfs`，212,905,984 字节，SHA-256
+`fc355aaa…` 的 payload `test9`）后，Sahara 立刻恢复：
+
+```
+D97c source=0 via_link=0
+D96i ... 
+D97d sahara phase=1 opened=3b opens=10 owner=0 hello=10 reads=40 pops=40 writes=30 ... queued=0 last=5
+D97f exchange phase=1 requests=10 left=0 chunks=10 done=10 errors=0
+D96j local phase=1 ready=1 in_reset=0 bootstage=2 servers=55 clients=71 ctl_reqs=161 local_handled=82 ... qmux1_tx=624 qmux1_rx=331 ...
+D97g qmux phase=1 matched=1 blocked=0 bad_svc=11 remote=113 route=330 assigned=31 forwarded=31
+D97h policy phase=1 ... attach=2 coex=14 nas_local=13 nas_route=7 reset=1 map=0
+mpss-m1:   M3 baseband bridge -> modem_ready=1 (+1959 ms, dms=1 nas=1 uim=1 wds=1 wda=1 dpm=1 ipa_rdy=1)
+D96i mode round=2 op=0 restricted=-1
+D96i net round=2 reg=1 cs=1 ps=1 rat=8
+D97i status phase=2 ... reads=1 ... attempted=0 ... gate=7
+mpss-m2:   UIM provisioning gate=assigned
+```
+
+即：带宽的 ticket 之后 CommCenter 完成 Sahara 与 QMUX 客户端建立，桥接把 QMUX
+转发到真实 modem（`forwarded=31 assigned=31`），DMS 报 `op=0`（online）、
+`reg=1 rat=8`，`D97i` 的 fresh read 也发出（`reads=1`）。`gate=7` 是
+`M2_PROV_DENY_ALREADY_ASSIGNED`——真实 modem 的 EFS 里 GW primary 本来就已分配
+（`idx_gw_pri != 0xFFFF`），所以不再重复 CHANGE_PROVISIONING_SESSION，这是正常状态，
+不是失败。
+
+到这一步 iOS 侧的蜂窝链路第一次在**重编内核 + poster 盘**的组合上完整起来，
+与 V97k（交付内核 + 桥接盘）持平；剩下的只是「界面上是否显示运营商/信号」这一步
+视觉确认，以及把这张根盘与内核固化进交付镜像。
+
 ### 下一步
 
-1. 用**交付 V97i 内核** + 本轮的新根盘（含 Mav25）与蜂窝 cmdline 复跑一次，只按屏幕
-   （状态栏/Settings→蜂窝）判断 Sahara 是否通过，以确认「Sahara 无应答」是重编内核
-   独有的回归，而不是根盘差异。
-2. 若确认是重编内核回归：重点查虚拟基带的 BHI/Sahara 交换路径
-   （`hakios_bb_qmux.c` 的 `hakios_bb_sahara_*` 与 AppleBasebandPCI 的
-   UserClient 读写/中断投递），并与交付内核同函数反汇编对比；此前重编内核已经因
-   `copyio` 表链接缺陷出过同类问题，优先怀疑宿主重链/工具链差异。
-3. Sahara 打通后才轮到激活指示：确认 `bsp_b00c_ind` 增长、`uim_0020` 读卡、
-   `D97i attempted=1 result=0`，再抓屏幕确认运营商显示。
+1. 现场复测取画面：用 `cpus=1 rec_secs=10 rec_start=115`（本轮 `test10`，cmdline 924 B）
+   在返回后立即 `fastboot oem recording` + `get_staged`（窗口只有几十秒，去晚了设备会
+   回 Android），再用 `tools/recording.py` 解帧看状态栏是否出现运营商。
+2. 若界面仍显示「无 SIM」，再确认 CommCenter 是否发出 BSP `0xB00C` ActivationRegister
+   （`bsp_b00c_ind` 目前没有周期打印，需要在 `bb_format_stats` 里补一行，重编内核后复测）。
+3. 固化：把 `root-new5`（含固件 + `apticket.der`）与重编内核写进
+   `dsu-kit/dada97i-dsu-poster.bin` / `dada97i-daily.bin`，更新说明与 SHA-256；
+   未上机看到运营商前不要把 `cellular_*`、`device_tested`、`release_ready` 置真。
 
 

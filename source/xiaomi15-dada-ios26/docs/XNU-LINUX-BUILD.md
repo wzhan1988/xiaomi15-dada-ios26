@@ -267,6 +267,23 @@ localtime 链接目标改成 `/var/db/timezone/zoneinfo/Asia/Shanghai`，用
 [`img/xnu-rebuilt-lockscreen-localtime.png`](img/xnu-rebuilt-lockscreen-localtime.png)。
 之后已回 Android（电量 99%，27.0 °C）。
 
+### 蜂窝：poster 根盘必须带 Mav25 固件与 `apticket.der`（2026-12-24 17:30）
+
+要让 `CommCenter` 真的去拉基带，poster 根盘除了
+`<uuid>/usr/local/standalone/firmware/Baseband/Mav25`（27 个文件，197 MB，来自 23G90 的
+bbfw，见 `versions/dada-port97l/report.md`）还必须带上
+`<uuid>/System/Library/Caches/apticket.der`（150 字节，
+SHA-256 `7962fd11d46c2eea8b70862bdee4cfda12b6c604d5080da43ccd1298890b009c`）。
+两张盘都补上后，`mkapfs.py -z --plain fw` 出来的根盘约 213 MB，上机可见
+Sahara 交换完成、QMUX 客户端建立、桥接把 QMUX 转发到真实 modem：
+
+```
+D97d sahara phase=1 ... hello=10 reads=40 pops=40 writes=30 queued=0
+D97f exchange phase=1 ... done=10 errors=0
+D96j local phase=1 ... clients=71 qmux1_tx=624 qmux1_rx=331
+D97g qmux phase=1 matched=1 ... assigned=31 forwarded=31
+```
+
 注意：pack 后若隔很久才启动，时钟仍会停在 pack 时刻（无 RTC）；每次重打包时需把
 `epoch=` 更新为 `date +%s`。
 
