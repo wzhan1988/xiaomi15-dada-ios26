@@ -501,8 +501,10 @@ payload `t22-rhythm.bin`：内核 v97l7（`/private/tmp/rebuilt-kernel-v97l7`，
 
 - 3639 个 swap 跨 65.2 s：间隔中位 8.35 ms，p90 12.65，p99 29.8；分布 <3 ms 131、3-6 ms 486、
   6-10 ms 2119、10-16 ms 820、16-30 ms 46、≥30 ms 36。
-- **38 个 20–400 ms 空档，`wait_stale` 全部 ≈0（最大 0.1 ms），`wait_gpu` 全部 ≤9 µs**：
+- **38 个 20–400 ms 空档，`wait_stale` 全部 ≈0（最大 0.1 ms），`wait_gpu` 全部 ≤9 ms**：
   presenter 没有等 GPU、没有等「别再用旧图」的新提交，也没有等锁存——是这段时间里**根本没有帧被交上来**。
+  （旧记录此处写作「≤9 µs」，是当时 `rhythm.py` 列名 `waited_gpu_us` 的单位误标；原始值
+  `fence 106675679 − stale 106672732 = 2947 µs ≈ 2.9 ms`，实际单位一直是 ms。下一轮起列名与单位已统一为 ms。）
 - 按 swap ID 跳变再分两类：30 个空档 `id_delta=1`（CoreAnimation 期间一帧都没产出）；
   8 个 `id_delta>1`（7/13/18/20/24/32/40，其他客户端在交换，只是这块全屏表面没更新）。
 - 大空档与落指同时：例如 swap 10467→10485 的 149 ms 空档，日志里紧跟两条
@@ -538,16 +540,70 @@ payload `t22-rhythm.bin`：内核 v97l7（`/private/tmp/rebuilt-kernel-v97l7`，
   几乎不与长空档相邻。两轮录制都去掉了 `dadagpu_mhz=1100` 且有拷贝开销，故**成对节奏只记为
   录制/降配条件下的现象**，不作为正常使用的证据；要确认需用原 cmdline + 条带录制复测。
 - 附带发现：这两轮带录制时 `oem log` 只回到 32,767 字节（cmdline 里 `loader_log_tail=1400000`
-  完整收到，却未生效，原因待查），所以录制轮拿不到 5 秒统计；无录制的 test22 取回 1.4 MB 正常。
+  完整收到），原因已在结论 18 查明：内核返回 loader 后再取只能拿到 loader 串口副本上限 32,767 B，
+  并非 `loader_log_tail` 失效；内核仍运行时 `oem log` + `get_staged` 可取到 1.3 MB 实时日志。
+
+### 结论 18：给 GPU 提交打时间戳——20–400 ms 空档是提交前链路延迟，GPU 执行仅 ~4 ms（test25）
+
+改动（`gpusubmit_trace.patch`，对 V97i 树）：
+
+1. `MiniIOSurface` 追加 `drawnAt`（`nextZero` 之后，`init()` 清零）：命名该表面的最近一次 GPU 提交时刻
+   （`mach_absolute_time()`），与 `drawn` 配套——提交侧先写 `drawnAt` 再 `__atomic_store_n(&drawn, fence, RELEASE)`，
+   `show()` 侧 `__atomic_load_n(&drawnAt, ACQUIRE)`。
+2. `RedwoodGPU.cpp`：`submit()` 成功取得 fence 后记录 `submittedAt`；触摸窗口内
+   （`fb_vsync_trace_active(submittedAt)`，即 `fb_vsync_trace=1` 且距上次触摸 ≤850 ms）打印
+   `tl: g FENCE at US pid P comm NAME bos N cmds N words W surf S0 S1 S2 S3`（最多 4 个去重 surface ID，
+   进程名在 `start()` 缓存）；所有提交照常更新 `surface->drawnAt`。
+3. `MiniIOMobileFramebuffer.cpp`：`tl: w` 追加 `gpu US surf S0 S1 S2 S3`（`gpu` 为各 surface `drawnAt` 最大值，
+   `surf` 为 surface ID，`0` 为无）；导出 `fb_vsync_trace_active()` 给 GPU 侧共用。
+4. `hakios_dada_gpu.c`：`gpu_log` 原有的 `tl: q FENCE took US`（`time_taken()`/`times_add()`）在触摸窗口内也打印
+   （`gpu_log || fb_vsync_trace_active(mach_absolute_time())`）。本轮 `dadagpu_preempt=0`，走单 ring `times_add()`。
+5. `rhythm.py`：解析 `tl: g`/`tl: q` 与新 `tl: w` 字段；每个空档分解为
+   `prev_wait`（上一帧 presenter 等 GPU）+ `ca`（上一帧 fence done → 下一帧 draw 提交 GPU）+ `sub`（draw 提交 → 下一帧 swap 到达），
+   并单列 `took`（下一帧 GPU 执行）与下一帧 swap 的 GPU wait。
+
+构建：内核 `/private/tmp/rebuilt-kernel-v97l9`，19,245,696 B，SHA-256
+`a9c82f11cd7e7cc3e6c379fb8217dfd9addfbc88bf58472ab9b049967b845524`；payload `/private/tmp/t25b-gpusubmit.bin`，
+232,152,680 B，SHA-256 `afc89074a862c636f4d265fa6a0c24d6795ed9118e0496bcc1b50d44a39667f7`，
+cmdline 893 B（与 test22 相同，仅 `loader_return_after=220`）。日志 `logs/run-v97l9-gpu/t25-live.log`
+（1,318,440 B；在内核仍运行时 `fastboot oem log` + `get_staged` 取得实时环形日志），分析输出 `logs/run-v97l9-gpu/rhythm.txt`。
+用户持续滑页/切 App。
+
+- 3241 个 swap 跨 36.2 s：间隔中位 8.40 ms，p90 13.51，p99 25.50，max 2833.6；≥20 ms 空档 44 个
+  （20–400 ms 39 个，与 test22 同量级；观测开销可忽略）。
+- 捕获 GPU 提交 3583 次（3582 个拿到 `took`）：`backboardd` 3330、`iconservicesagen` 147、`SpringBoard` 106；
+  空档内下一帧全屏 surface 的 draw 全部由 `backboardd` 提交。
+- 39 个 20–400 ms 空档的分解（逐条 `gap − (prev_wait + ca + sub) = 0.00 ms`）：
+  - `prev_wait` 中位 3.76 ms（p90 9.20，max 10.53），其中 GPU wait 3.76 ms、stale ≤0.04 ms；
+  - `fence done → 下一帧 draw 提交`（`ca`）中位 **42.94 ms**（p90 242.39，max **362.76**，min −2.78）；
+  - `draw 提交 → 下一帧 swap`（`sub`）中位 0.10 ms（p90 2.62，max 17.74）；
+  - 下一帧 draw 的 GPU 执行（`took`）中位 4.47 ms（p90 8.62，max 10.09）；下一帧 swap 的 GPU wait 中位 4.01 ms（max 10.59）。
+  - kind：`D×33`、`L×6`、`S×0`、`N×0`——每个空档的下一帧 surface 都有新鲜的 GPU 提交，不是旧图复用或从未绘制。
+    38 个有 `tl: g` 的 draw 全是 `backboardd`；另 1 个（126.7 ms 空档）的 draw 发生在触摸窗口打开前，
+    只留下 `drawnAt` 时间戳、没有 `tl: g` 行，故 `took` 缺。
+  - 空档内 GPU 提交共 46 次：44 次 `backboardd`、2 次 `SpringBoard`；12 个空档在最终 draw 之前还有中间提交，
+    前帧余留 GPU wait + 中间提交 `took` 之和中位 4.09 ms、max 31.56 ms，GPU 大部分时间空闲。
+- 对照 baseline 3–20 ms（3065 个）：间隔中位 8.44 ms；`prev_wait` 3.63 ms（max 11.04）；`ca` **4.35 ms**
+  （p90 6.87，max 16.53）；`sub` 0.11 ms；`took` 3.91 ms；`D×3038`、`L×27`，draw 全部 `backboardd`。
+- 最大空档 1213.9 ms（21.99 s，idjump 145）：`prev_wait` 3.24、`ca` 1210.59、`sub` 0.12、`took` 3.82。
+- 取日志更正：test23/test24 及 test25 首次（`loader_return_after=150`）只拿到 32,767 B，并非 `loader_log_tail` 失效，
+  而是内核返回 loader 后再取只能拿到 loader 自带串口缓冲副本（上限 32,767 B）；内核运行中 `oem log` + `get_staged`
+  取得实时内核环形日志（本次 1.32 MB），故 t25b 改为 `loader_return_after=220` 并在运行中取回。
+
+结论：空档不在 GPU 执行，也不在 presenter 等待——`fence done` 之后的提交前窗口从基线 4.35 ms 升至 42.94 ms
+（最长 362.76 ms），这段全部落在 `backboardd` 的提交链上（CoreAnimation 合成/编码与 Turnip 用户态构建命令、
+提交 ioctl 的延迟，内核提交转交本身很快）；GPU 硬件执行中位 ~4 ms、max ~10 ms 与基线一致，
+空档中 GPU 绝大多数时间空闲。因此结论 16 的「提交侧」可进一步归到提交前的 render server（`backboardd`）链路，
+不是 Turnip/GPU 执行或驱动锁存瓶颈；下一步要在 `backboardd` 内把 CA commit 与 Turnip 提交前准备再细分。
 
 后续可选（按价值排序）：
 
-1. 在 `MiniIOSurface` 给每次 GPU 提交打时间戳并随 `fb_vsync_trace` 打印（或用户态 `glframes=1`），
-   把结论 16 的「提交侧空档」拆成 CA render server 与 Turnip GPU 两半。
-2. 用「翻转时 / 锁存后对同一槽做校验和」的采样检查代替整帧录制，直接检测「显示正在扫的内存被改写」，
+1. 用「翻转时 / 锁存后对同一槽做校验和」的采样检查代替整帧录制，直接检测「显示正在扫的内存被改写」，
    开销可控且没有观察者效应。
-3. 试验让零拷贝翻转也按面板刷新打拍（现在是 `gOnTheBeat && !fScan`，扫描输出时不打拍），
+2. 试验让零拷贝翻转也按面板刷新打拍（现在是 `gOnTheBeat && !fScan`，扫描输出时不打拍），
    避免一个刷新周期内连续两次翻转，可把提交侧抖动摊平，代价是最多多等一个刷新。
+3. 在 `backboardd` 内（CoreAnimation commit / Turnip ioctl 前）继续细分「ca」42.9 ms 的构成。
 
-分析脚本：`rhythm.py`（`tl:` 时间线归因）、`panel1to1.py`（1:1/条带逐帧内容与时间标签）。
+分析脚本：`rhythm.py`（`tl:` 时间线归因，含 GPU 提交/耗时与 surface 对照）、`panel1to1.py`（1:1/条带逐帧内容与时间标签）；
+本轮内核改动补丁：`gpusubmit_trace.patch`。
 交付 poster 盘未改动，仍是 v97l5；本轮均为临时镜像取证，未把任何状态标记置真。

@@ -17,12 +17,15 @@ and for every GPU submission handed to the 3D core in that window:
   tl: g FENCE at US pid P comm NAME bos N cmds N words W surf S0 S1 S2 S3
   tl: q FENCE took US         GPU execution time, when the core's end stamp is read
 
-So a gap between two swaps (previous start -> this start) is split into the time
-before the frame's draw reached the GPU (the submit side), what the GPU itself
-spent on it, and what happened after that until the presenter saw its fence done.
-A gap whose swap ID is the next one means CoreAnimation produced nothing in
-between; a gap over many IDs means other clients were swapping while this surface
-was not.
+A gap between swap a's start and swap b's is accounted to the millisecond as
+
+  gap = (presenter waiting on a's frame) + (after a's fence done, until b's draw
+         reaches the GPU: render server / CoreAnimation / Turnip user space)
+      + (b's draw submission until b's swap reaches the presenter)
+
+and b's GPU execution (tl: q of b's draw) runs after b's swap arrived.
+A gap whose swap ID is the next one means CoreAnimation handed nothing over in
+between; one over many IDs means other clients were swapping meanwhile.
 
   python3 rhythm.py t22-live.log [threshold_ms]
 """
@@ -75,7 +78,7 @@ def short(name, width=12):
 
 
 def gap_info(a, b, g, q):
-    """What happened between a's swap start and b's, in GPU terms."""
+    """What filled the gap from swap a's start to swap b's, in GPU terms."""
     t0, t1 = a[1], b[1]
     gap_us = t1 - t0
     subs = [x for x in g if t0 < x[1] <= t1]
@@ -83,7 +86,7 @@ def gap_info(a, b, g, q):
     named = [x for x in subs if surfs and surfs & set(x[7])]
     gpu_at = b[4] if len(b) > 4 else 0
     if gpu_at == 0:
-        kind = 'N'                      # no GPU submission has named this surface
+        kind = 'N'                      # no GPU submission has ever named this surface
     elif gpu_at <= t0:
         kind = 'S'                      # drawn before the gap: no new picture for this swap
     elif gpu_at <= t1:
@@ -98,15 +101,36 @@ def gap_info(a, b, g, q):
         if cand:
             draw = cand[-1]
     took = q.get(draw[0]) if draw else None
+    prev_wait = (a[3] - a[1]) / 1000.0
+    prev_gpu = (a[3] - a[2]) / 1000.0
+    ca = (gpu_at - a[3]) / 1000.0 if gpu_at else None      # a's fence done -> b's draw reaches GPU
+    sub = (t1 - gpu_at) / 1000.0 if gpu_at else None        # b's draw reaches GPU -> b's swap arrives
     return dict(t0=t0, t1=t1, gap_ms=gap_us / 1000.0, subs=subs, named=named,
-                kind=kind, gpu_at=gpu_at, draw=draw, took=took, ready_at=b[3])
+                kind=kind, gpu_at=gpu_at, draw=draw, took=took, ready_at=b[3],
+                prev_wait=prev_wait, prev_gpu=prev_gpu, ca=ca, sub=sub,
+                after_swap=(b[3] - b[1]) / 1000.0)
 
 
 def median(vals):
     if not vals:
         return float('nan')
     s = sorted(vals)
-    return s[len(s) // 2]
+    m = len(s) // 2
+    return s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2
+
+
+def pct(vals, q):
+    if not vals:
+        return float('nan')
+    s = sorted(vals)
+    return s[min(len(s) - 1, int(q * len(s)))]
+
+
+def stats(name, vals, unit='ms'):
+    if not vals:
+        return '      %-22s -' % name
+    return '      %-22s median %.2f %s  p90 %.2f  max %.2f  min %.2f' % (
+        name, median(vals), unit, pct(vals, 0.9), max(vals), min(vals))
 
 
 def main(path, threshold_ms=20.0):
@@ -119,8 +143,8 @@ def main(path, threshold_ms=20.0):
     gaps = [(gap_info(a, b, g, q), a, b) for a, b in zip(w, w[1:])]
     vals = sorted(info['gap_ms'] for info, _, _ in gaps)
     n = len(vals)
-    p = lambda q: vals[min(n - 1, int(q * n))]
-    print('interval ms: median %.2f  p90 %.2f  p99 %.2f  max %.1f' % (p(0.5), p(0.9), p(0.99), vals[-1]))
+    print('interval ms: median %.2f  p90 %.2f  p99 %.2f  max %.1f' % (
+        median(vals), pct(vals, 0.9), pct(vals, 0.99), vals[-1]))
     print('gaps >= %.0f ms: %d of %d' % (threshold_ms, sum(1 for x in vals if x >= threshold_ms), n))
 
     has_gpu = bool(g) or any(r[4] for r in w)
@@ -129,9 +153,9 @@ def main(path, threshold_ms=20.0):
         print('GPU submissions traced: %d (took known for %d fences): %s' % (
             len(g), len(q), ', '.join('%s %d' % (k, c) for k, c in comms.most_common())))
 
-    hdr = '\n   at_s   gap_ms   idjump  stale_us  gpuwait_us'
+    hdr = '\n   at_s   gap_ms   idjump  prev_wait  prev_gpu'
     if has_gpu:
-        hdr += '  kind  draw_pos_ms  took_ms  to_ready_ms  subs(named)  comms_in_gap'
+        hdr += '   ca_ms   sub_ms  took_ms  kind  subs(named)  comms_in_gap'
     if v:
         hdr += '   shown->done_us'
     print(hdr)
@@ -139,57 +163,47 @@ def main(path, threshold_ms=20.0):
         gap = info['gap_ms']
         if gap < threshold_ms or gap > 2000:
             continue
-        line = '%7.2f %8.1f %8d %9.1f %10.1f' % ((b[1] - t0) / 1e6, gap, b[0] - a[0],
-                                               (b[2] - b[1]) / 1000.0, (b[3] - b[2]) / 1000.0)
+        line = '%7.2f %8.1f %8d %10.2f %9.2f' % (
+            (b[1] - t0) / 1e6, gap, b[0] - a[0], info['prev_wait'], info['prev_gpu'])
         if has_gpu:
-            gpu_at = info['gpu_at']
-            pos = '          ' if not gpu_at else '%9.1f ' % ((gpu_at - a[1]) / 1000.0)
-            took = '        ' if info['took'] is None else '%7.2f ' % (info['took'] / 1000.0)
-            ready = '           ' if not gpu_at else '%10.1f ' % ((b[3] - gpu_at) / 1000.0)
+            ca = '        ' if info['ca'] is None else '%8.2f' % info['ca']
+            sub = '        ' if info['sub'] is None else '%8.2f' % info['sub']
+            took = '        ' if info['took'] is None else '%8.2f' % (info['took'] / 1000.0)
             cnt = Counter(short(x[3]) for x in info['subs'])
             comms_s = ','.join('%s×%d' % kv for kv in cnt.most_common())
-            line += '     %s %s%s%s %4d(%d)      %s' % (
-                info['kind'], pos, took, ready, len(info['subs']), len(info['named']), comms_s)
+            line += ' %s %s %s     %s %4d(%d)      %s' % (
+                ca, sub, took, info['kind'], len(info['subs']), len(info['named']), comms_s)
         if b[0] in v:
-            ready, shown, d = v[b[0]]
+            _, shown, d = v[b[0]]
             line += ' %12.1f' % ((d - shown) / 1000.0)
         print(line)
 
-    multi = [x for x in gaps if x[0]['gap_ms'] >= threshold_ms and x[0]['gap_ms'] < 2000 and x[2][0] - x[1][0] > 1]
-    print('\nOf the gaps, %d jumped over more than one swap ID (other clients were swapping);' % len(multi))
+    multi = [x for x in gaps if x[0]['gap_ms'] >= threshold_ms and x[0]['gap_ms'] < 2000
+             and x[2][0] - x[1][0] > 1]
+    print('\nOf the gaps >= %.0f ms, %d jumped over more than one swap ID (other clients were swapping);'
+          % (threshold_ms, len(multi)))
     print('the rest are one ID after a silence: CoreAnimation handed nothing over, and the')
     print("presenter's own waits above show whether it was waiting on the GPU meanwhile.")
 
-    if not has_gpu:
-        return
-    sel = [info for info, _, _ in gaps if threshold_ms <= info['gap_ms'] <= 400]
-    print('\nGaps %.0f-400 ms: %d' % (threshold_ms, len(sel)))
-    for kind, desc in (('S', 'surface already drawn before the gap (no new GPU work for this swap)'),
-                       ('D', 'draw reached the GPU inside the gap'),
-                       ('L', 'draw reached the GPU after the swap arrived at the presenter'),
-                       ('N', 'no GPU submission has ever named the surface')):
-        rows = [x for x in sel if x['kind'] == kind]
-        if not rows:
-            continue
-        print('  %s x%d (median gap %.1f ms): %s' % (kind, len(rows), median([x['gap_ms'] for x in rows]), desc))
-        if kind == 'S':
-            idle = sum(1 for x in rows if not x['subs'])
-            other = Counter(short(y[3]) for x in rows for y in x['subs'])
-            print('      no GPU submission at all in the gap: %d; other GPU work: %d (%s)' % (
-                idle, len(rows) - idle, ', '.join('%s×%d' % kv for kv in other.most_common())))
-        if kind in ('D', 'L'):
-            pre = [(x['gpu_at'] - x['t0']) / 1000.0 for x in rows]
-            took = [x['took'] / 1000.0 for x in rows if x['took'] is not None]
-            post = [(x['t1'] - x['gpu_at']) / 1000.0 for x in rows]
-            to_ready = [(x['ready_at'] - x['gpu_at']) / 1000.0 - (x['took'] / 1000.0 if x['took'] is not None else 0)
-                        for x in rows]
-            print('      gap start->draw median %.1f ms (max %.1f); GPU took median %s ms (max %s, n=%d); '
-                  'draw->swap start median %.1f ms; after GPU done->fence ready median %.1f ms' % (
-                      median(pre), max(pre),
-                      '%.2f' % median(took) if took else '-',
-                      '%.2f' % max(took) if took else '-', len(took), median(post), median(to_ready)))
-            by_comm = Counter(short(x['draw'][3]) if x['draw'] else '?' for x in rows)
-            print('      submissions that drew them by process: %s' % ', '.join(
+    if has_gpu:
+        for label, lo, hi in (('Gaps %.0f-400 ms' % threshold_ms, threshold_ms, 400.0),
+                              ('Baseline gaps 3-20 ms', 3.0, 20.0)):
+            sel = [info for info, _, _ in gaps if lo <= info['gap_ms'] <= hi]
+            if not sel:
+                continue
+            print('\n%s: %d' % (label, len(sel)))
+            print(stats('gap', [x['gap_ms'] for x in sel]))
+            print(stats('prev presenter wait', [x['prev_wait'] for x in sel]))
+            print(stats('prev GPU wait', [x['prev_gpu'] for x in sel]))
+            print(stats('fence done->next draw', [x['ca'] for x in sel if x['ca'] is not None]))
+            print(stats('draw->next swap start', [x['sub'] for x in sel if x['sub'] is not None]))
+            print(stats('next draw GPU execution', [x['took'] / 1000.0 for x in sel if x['took'] is not None]))
+            print(stats('next swap GPU wait', [x['after_swap'] for x in sel]))
+            kinds = Counter(x['kind'] for x in sel)
+            print('      kinds: %s  (S drawn before gap, D in gap, L after swap arrived, N no draw)'
+                  % ', '.join('%s×%d' % (k, kinds[k]) for k in 'SDLN' if kinds[k]))
+            by_comm = Counter(short(x['draw'][3]) if x['draw'] else '?' for x in sel)
+            print('      draw submitted by: %s' % ', '.join(
                 '%s×%d' % kv for kv in by_comm.most_common()))
 
 

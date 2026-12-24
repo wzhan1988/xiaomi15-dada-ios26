@@ -1,0 +1,172 @@
+--- a/iokit/Kernel/MiniIOSurface.h
++++ b/iokit/Kernel/MiniIOSurface.h
+@@ -143,11 +143,13 @@
+ 	/* Appended after splashSlot to preserve binary layout compatibility with prebuilt RedwoodGPU.cpo. */
+ 	MiniIOSurface *                 useParent;      /* held while a child can charge use to its parent */
+ 	MiniIOSurface *                 nextZero;       /* held for out-of-lock zero-use notification delivery */
++	uint64_t                        drawnAt;        /* mach_absolute_time() at which `drawn` was submitted to the GPU (0: none) */
+ 
+ 	virtual bool
+ 	init(void) APPLE_KEXT_OVERRIDE
+ 	{
+ 		splashSlot = -1;
++		drawnAt = 0;
+ 		return OSObject::init();
+ 	}
+ 	virtual void free(void) APPLE_KEXT_OVERRIDE;
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -102,6 +102,8 @@
+ void RedwoodGPUStart(void);
+ void RedwoodGPUStop(void);
+ void MiniIOMobileFramebufferShow(const uint8_t * pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
++/* MiniIOMobileFramebuffer.cpp: boot-arg fb_vsync_trace=1, within 850 ms of the last touch */
++bool fb_vsync_trace_active(uint64_t now);
+ }
+ 
+ /* Linux's include/uapi/drm/msm_drm.h and drm.h: the requests' numbers and structures. */
+@@ -1899,6 +1901,7 @@
+ 
+ 	task_t                  fTask;
+ 	pid_t                   fPid;
++	char                    fName[32];              /* its process name (proc_name at start) */
+ 	bool                    fClosed;
+ 	struct gpu_buffer *     fBuffers;               /* handle n is fBuffers[n - 1] */
+ 	uint32_t                fNextQueue;
+@@ -1991,6 +1994,7 @@
+ 		fPid = proc_selfpid();
+ 		fClosed = false;
+ 		proc_name(fPid, name, sizeof(name));
++		strlcpy(fName, name, sizeof(fName));
+ 		fProbe = !strcmp(name,"backboardd") ? 1u : !strncmp(name,"redwood-metal-p",15) ? 2u : 0u;
+ 		fYields = strcmp(name, "backboardd") != 0;
+ 	}
+@@ -3145,6 +3149,7 @@
+ 	uint64_t addresses[GPU_SUBMIT_CMDS];
+ 	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
+ 	uint64_t began, nanos, again;
++	uint64_t submittedAt = 0;               /* when the fence below was handed to the GPU (drawnAt, trace) */
+ 	bool batchCacheFlush = false, didFlush = false;
+ 	IOReturn ret = kIOReturnBadArgument;
+ 
+@@ -3351,6 +3356,41 @@
+ 		redwood_tl("D93 gpu_client=%u first_fence=%u\n", fProbe, request->fence);
+ 		fProbe = 0u;
+ 	}
++	submittedAt = request->fence != 0 ? mach_absolute_time() : 0;
++	if (request->fence != 0 && fb_vsync_trace_active(submittedAt)) {
++		/*
++		 * "tl: g FENCE at US pid P comm NAME bos N cmds N words W surf S0 S1 S2 S3": a submission reaching the GPU
++		 * (first four distinct surfaces named, 0 for none), to tell a frame the render server did not submit
++		 * from one the GPU took long on (tl: q FENCE took US). With fb_vsync_trace=1.
++		 */
++		const char * comm;
++		uint32_t all_words = 0, sids[4] = { 0, 0, 0, 0 }, nsurf = 0;
++		uint64_t ns;
++
++		for (uint32_t i = 0; i < count; i++) {
++			all_words += words[i];
++		}
++		for (uint32_t i = 0; i < request->nr_bos; i++) {
++			struct gpu_buffer * b = buffer(bos[i].handle);
++
++			if (b == NULL || b->surface == NULL || b->surface->sid == 0) {
++				continue;
++			}
++			bool seen = false;
++
++			for (uint32_t j = 0; j < nsurf; j++) {
++				seen = seen || sids[j] == b->surface->sid;
++			}
++			if (!seen && nsurf < 4) {
++				sids[nsurf++] = b->surface->sid;
++			}
++		}
++		absolutetime_to_nanoseconds(submittedAt, &ns);
++		comm = fName[0] != 0 ? fName : "?";
++		redwood_tl("tl: g %u at %llu pid %d comm %s bos %u cmds %u words %u surf %u %u %u %u\n",
++		    request->fence, ns / 1000, fPid, comm, request->nr_bos, count, all_words,
++		    sids[0], sids[1], sids[2], sids[3]);
++	}
+ 	if (gpu_log && request->fence != 0) {
+ 		/* "tl: Q FENCE at US: N buffers, B of 4 MB or more, W words of commands": what was given (tl: q: what it took) */
+ 		uint32_t big = 0, all_words = 0;
+@@ -3382,7 +3422,8 @@
+ 		if (b != NULL) {
+ 			b->fence = request->fence;
+ 			if (b->surface != NULL) {
+-				b->surface->drawn = request->fence;
++				b->surface->drawnAt = submittedAt;
++				__atomic_store_n(&b->surface->drawn, request->fence, __ATOMIC_RELEASE);
+ 				/*
+ 				 * (with two rings, also as the last of its ring: a surface named on both is drawn when both are done.
+ 				 * Nothing here orders the GPU's own work across the rings: backboardd reading a surface that a program
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -2364,8 +2364,22 @@
+ 	fStatWaiting += ready - began;
+ 	began = ready;
+ 	if (traceStart != 0) {
+-		redwood_tl("tl: w %u start %llu stale %llu fence %llu\n", swapWord(swap, SWAP_ID),
+-		    micros(traceStart), micros(traceStale), micros(ready));
++		uint64_t gpuAt = 0;
++		uint32_t sids[SWAP_LAYERS];
++
++		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
++			sids[layer] = surfaces[layer] != NULL ? surfaces[layer]->sid : 0u;
++			if (surfaces[layer] != NULL) {
++				uint64_t a = __atomic_load_n(&surfaces[layer]->drawnAt, __ATOMIC_ACQUIRE);
++
++				if (a > gpuAt) {
++					gpuAt = a;
++				}
++			}
++		}
++		redwood_tl("tl: w %u start %llu stale %llu fence %llu gpu %llu surf %u %u %u %u\n", swapWord(swap, SWAP_ID),
++		    micros(traceStart), micros(traceStale), micros(ready), micros(gpuAt),
++		    sids[0], sids[1], sids[2], sids[3]);
+ 	}
+ 	if (gOnTheBeat && !fScan) {        /* (scanning out, the display's own refresh paces the frames) */
+ 		uint64_t period, aim, next;
+@@ -3070,6 +3084,12 @@
+ 	return touch != 0 && now >= touch && micros(now - touch) <= 850000;
+ }
+ 
++/* For RedwoodGPU.cpp and hakios_dada_gpu.c: boot-arg fb_vsync_trace=1, within 850 ms of the last touch. */
++extern "C" bool
++fb_vsync_trace_active(uint64_t now)
++{
++	return traceTouch(now);
++}
+ 
+ /* With the lock held. */
+ void
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -38,6 +38,8 @@
+ #include "hakios_gen8_regs.h"
+ 
+ extern void redwood_tl(const char *format, ...) __printflike(1, 2);
++/* MiniIOMobileFramebuffer.cpp: boot-arg fb_vsync_trace=1, within 850 ms of the last touch */
++extern bool fb_vsync_trace_active(uint64_t now);
+ extern uint32_t gpu_log;
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+@@ -3029,7 +3031,7 @@
+ 		floor_tier = burst_floor;
+ 	}
+ 
+-	if (gpu_log) {
++	if (gpu_log || fb_vsync_trace_active(mach_absolute_time())) {
+ 		redwood_tl("tl: q %u took %llu\n", which, ticks * 10 / 192);
+ 	}
+ 	while (by < 6 && ticks >= under[by]) {
+@@ -3141,7 +3143,7 @@
+ 			uint64_t ticks = times[2 * slot + 1] - times[2 * slot];
+ 			unsigned by = 0;
+ 
+-			if (gpu_log) {
++			if (gpu_log || fb_vsync_trace_active(mach_absolute_time())) {
+ 				redwood_tl("tl: q %u took %llu\n", timed, ticks * 10 / 192);
+ 			}
+ 			while (by < 6 && ticks >= under[by]) {
