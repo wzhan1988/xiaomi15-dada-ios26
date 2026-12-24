@@ -125,11 +125,33 @@ SHA `4437f85d61605ee5b29a1ab93d4520b4a66ee02b712237e7cfbdf268cb5a2474`）。
 日常使用；`mld_domifattach` 挂起需要先定位（优先看是否存在 panic/栈回溯、DEVELOPMENT 配置差异、
 以及 iig 替身缺失符号对 IOKit/网络初始化的影响），修好后再谈把 V97j/V97k 改动编进源码。
 
+### 重编内核第二次上机（2026-12-24 12:13，越过 mld_domifattach）
+
+外置卷源码给 `dlil.c`/`mld6.c` 加调试打印、`debug.c` 把 panic 文本转给 loader（`loader_return`）
+后重编 `rebuilt-kernel-stripped3`（19,245,960 字节，SHA-256 `3512c541906c00ec…`），打包为
+`/private/tmp/dada97i-rebuilt-src-test3.bin`（varfix 盘，cmdline 追加 `cpus=1 loader_return_after=120`）。
+`fastboot boot dsu-kit/dada92-usb.img` → `oem dsu` → `stage` → `oem run`：
+
+- 加载器与 PAC 正常；内核启动并打印 `Darwin Kernel Version 12377.121.6 … xnu-v97i`；
+- `mld_domifattach` 本次**正常返回**（`dlil_dbg: mld_domifattach returned 0xfffffff6ef589260`、
+  `lo0: attached`、`ifnet_attach … threads scheduled`），上次挂起已不再复现；
+- 前进到 `bsd_init: calling ether_family_init` → `SK[0]: nxdom_prov_add … (com.apple.feth) dom netif`
+  → 最后一条停在 `SK[0]: nxdom_prov_ext_init`（未写完），此后 2 分钟日志完全不变
+  （`live10.log` 与 `final.log` 逐字节相同，`get_staged` 32,767 字节上限）；未到 launchd/桌面；
+- 无 `panic`/`EARLY PANIC`/`== PANIC` 行；已 `fastboot -s xnuloader reboot` 回 Android
+  （电量 46%、电池 23.6 °C）。日志副本：`logs/run-rebuilt-src4/live1..10.log`、`final.log`。
+
+结论：挂起点由 `mld_domifattach`（lo0 MLD 附着）后移到 `ether_family_init` 的 Skywalk 域初始化
+（`com.apple.feth` 外部 domain provider 的 `nxdpi_init` 路径，代码在
+`bsd/skywalk/nexus/nexus_kern.c:nxdom_prov_ext_init`）。注意本轮加了 `cpus=1`，与上次 `cpus=8`
+不同，判断修复是否只靠源码改动前需保持参数一致复测。
+
 ## 6. 后续
 
-1. 已按 `dsu-kit/` 的 payload 流程打包并上机，能加载到 `bsd_init`，但卡在
-   `mld_domifattach`；先定位该挂起，再验证进桌面。未上机通过前不得把 `status.json` 的
-   `device_tested`、`release_ready` 标成 true。
+1. 已能加载到 `bsd_init` 且越过 `mld_domifattach`，当前卡在 `ether_family_init` 的
+   `nxdom_prov_ext_init`（com.apple.feth）；先在 `nxdom_prov_ext_init` 前后加精确打印、核对
+   `com.apple.feth` 的 `nxdpi_init` 符号/回调来源，再决定是否仍需 `cpus=1`。未上机通过前不得把
+   `status.json` 的 `device_tested`、`release_ready` 标成 true。
 2. 若要让 `config_all`/kext 符号集也通过，需要给 iig 替身补齐全量 DriverKit 方法实现，
    或在 macOS 上用真 `iig` 生成 `.iig.cpp`。
 3. 蜂窝数据通路当前卡在 CommCenter 未发 WDS `0x0020 Start Network`（见
