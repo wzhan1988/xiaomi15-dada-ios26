@@ -1,0 +1,34 @@
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -443,19 +443,25 @@
+ 			}
+ 		}
+ 	}
++	/*
++	 * Zero-copy slots are the two buffers set aside for them, nothing else. The boot framebuffer
++	 * (slot 2) stays with the CPU composition path (MiniIOMobileFramebuffer's fBase): if a live
++	 * IOSurface claims it, hakios_dada_scanout_hold_panel() fails for as long as that surface
++	 * exists, every multi-layer or non-zero-copy frame is dropped with "D93 panel_busy ...
++	 * keeping previous frame", and transitions snap back to the previous zero-copy frame.
++	 * dadascan_zc_slots is still accepted, but the boot framebuffer is never offered as a slot.
++	 */
+ 	sc.zc_slots = BUFFERS_COPY;
+ 	{
+-		uint32_t zc_slots_req = 3u;
++		uint32_t zc_slots_req = BUFFERS_COPY;
+ 		(void)PE_parse_boot_argn("dadascan_zc_slots", &zc_slots_req, sizeof(zc_slots_req));
+-		if (zc_slots_req >= 3u && fb == SPLASH_PHYS && (uint32_t)fb + sc.buffer_bytes <= at) {
+-			bool bad = false;
+-			for (uint32_t off = 0; off < sc.buffer_bytes; off += PAGE_SIZE) if (pmap_valid_address((uint32_t)fb + off)) { bad = true; break; }
+-			if (!bad) { sc.buffer_pa[2] = (uint32_t)fb; sc.zc_slots = 3u; }
++		if (zc_slots_req >= 3u) {
++			say("dadascan_zc_slots=%u: keeping %u slots, the boot framebuffer stays with the CPU\n", zc_slots_req, BUFFERS_COPY);
+ 		}
+ 	}
+ 	{
+ 		extern uint64_t hakios_splash_nc_lo, hakios_splash_nc_hi;
+-		hakios_splash_nc_lo = (uint64_t)(sc.zc_slots >= 3u ? sc.buffer_pa[2] : sc.buffer_pa[0]);
++		hakios_splash_nc_lo = (uint64_t)sc.buffer_pa[0];
+ 		hakios_splash_nc_hi = (uint64_t)sc.buffer_pa[BUFFERS_COPY - 1] + (uint64_t)sc.buffer_bytes;
+ 		sc.splash_nc_armed = true;
+ 		say("splash buffers %#llx..%#llx armed for Normal-NC write-combining (zc_slots=%u)\n",
