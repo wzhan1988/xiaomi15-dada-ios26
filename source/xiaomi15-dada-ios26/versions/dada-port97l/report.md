@@ -228,17 +228,40 @@ mpss-m2:   UIM provisioning gate=assigned
 
 到这一步 iOS 侧的蜂窝链路第一次在**重编内核 + poster 盘**的组合上完整起来，
 与 V97k（交付内核 + 桥接盘）持平；剩下的只是「界面上是否显示运营商/信号」这一步
-视觉确认，以及把这张根盘与内核固化进交付镜像。
+视觉确认。
+
+### 结论 9：修复已固化进交付 poster 盘并上机冒烟
+
+按用户选择只更新 poster 盘：`dsu-kit/dada97i-dsu-poster.bin` 重做为
+232,151,992 字节（SHA-256
+`9ef548c43642ff71a1a8d4523abe47b6866cb82cc36c154a649b9649855b3bce`），
+内核 = V97l 重编内核（`68a0d380…`），RAM 盘 = `root-new5.apfs`（212,905,984 字节，
+含 Mav25 固件与 `apticket.der`），cmdline 追加蜂窝参数后 897 字节（保留原有
+`dadahaptic=1`、`dadagpu_bin=0xe8`）。说明与 SHA 记录同步更新为
+`dsu-kit/README-dada97i-dsu-poster.txt`、`dsu-kit/SHA256-dada97i-dsu-poster.txt`。
+
+冒烟上机（2026-12-24 17:52，同一镜像）确认修复随交付盘生效：
+
+```
+D97c source=0 via_link=0
+D97d sahara phase=0 ... hello=8 reads=32 pops=32 writes=24 queued=0
+D97d sahara phase=2 ... hello=10 reads=40 pops=40 writes=30 queued=0
+D96j local phase=2 ... clients=70 ctl_reqs=162 ... qmux1_tx=731 qmux1_rx=445
+mpss-m1:   M3 baseband bridge -> modem_ready=1 (+1860 ms, dms=1 nas=1 uim=1 wds=1 wda=1 dpm=1 ipa_rdy=1)
+D96i net round=2 reg=1 cs=1 ps=1 rat=8
+mpss-m2:   UIM provisioning gate=assigned
+D97i status phase=2 ... primary=1 ... reads=1 ... gate=7
+```
 
 ### 下一步
 
-1. 现场复测取画面：用 `cpus=1 rec_secs=10 rec_start=115`（本轮 `test10`，cmdline 924 B）
-   在返回后立即 `fastboot oem recording` + `get_staged`（窗口只有几十秒，去晚了设备会
-   回 Android），再用 `tools/recording.py` 解帧看状态栏是否出现运营商。
+1. 现场复测取画面：在返回前用 `fastboot oem log` 无法拿到 100 s 之后的日志
+   （loader 日志缓冲 1.5 MB 会先写满），要取界面画面仍需
+   `rec_secs/rec_start` + `loader_return_after` 组合，返回后立刻
+   `fastboot oem recording` + `get_staged`，再用 `tools/recording.py` 解帧看状态栏。
 2. 若界面仍显示「无 SIM」，再确认 CommCenter 是否发出 BSP `0xB00C` ActivationRegister
    （`bsp_b00c_ind` 目前没有周期打印，需要在 `bb_format_stats` 里补一行，重编内核后复测）。
-3. 固化：把 `root-new5`（含固件 + `apticket.der`）与重编内核写进
-   `dsu-kit/dada97i-dsu-poster.bin` / `dada97i-daily.bin`，更新说明与 SHA-256；
-   未上机看到运营商前不要把 `cellular_*`、`device_tested`、`release_ready` 置真。
+3. 未上机看到运营商前不要把 `cellular_*`、`device_tested`、`release_ready` 置真；
+   `dada97i-daily.bin` 仍为旧盘，需要时可同样用 `root-new5` + 重编内核重做。
 
 
