@@ -120,3 +120,61 @@ SpringBoard/CommCenter 实际使用的激活查询入口（新 selector 或 Mobi
    打印 `0x0021/0x0022/0x0028/0x00C7` 命中与拒绝、UIM 读卡计数、IPA/GSI 数据面与 `pdp_ip` 接口状态；
 3. 核对 carrier bundle/APN 设置、`net_test show/store` 的接口列表、IPA `BindMuxDataPort`
    与 `channels=0`；`com.apple.kvsd` 已排除为直接原因。
+
+## 2026-12-24 独立拨号链突破（smoke 上机，`logs/run-v97k8-smoke`、`run-v97k9-nobridge`、`run-v97k10-ssr`）
+
+### 触发通路
+
+`net_test` 新增 `smoke` 步骤（写 sysctl `hw.nx789j_ipa_smoke=1`；userland 目录在
+`base-dada/userland/.gitignore` 的 `/*` 下不入库，改动只落盘）。触发不进 netdiag LaunchDaemon
+（见下文 launchd 之谜），而是加进 `/etc/rc.jobs` 首行，由注册成功的 `com.redwood.demo` 作业在开机 ~5 s 执行。
+内核侧确认：`mpss-ipa: smoke trigger -> 1 via sysctl`；且**用户态 stdout 到 /dev/console 确实进内核日志环形**
+（`net_test: smoke: hw.nx789j_ipa_smoke=1 written` 可见）。
+
+### 拨号链全通（V97k 桥接版 + 无桥版各一轮）
+
+内核独立 WDS/IPA 路径（`mpss_m4_smoke_step`）完整走通：
+
+```
+smoke START requested -> IPA DATA_READY + DPM open -> NET ready (reg=1) -> WDA_GET
+  -> adopting WDA format -> WDS_BIND_MUX_DATA_PORT rsp ok=1
+  -> WDS_SET_IP_FAMILY(4) ok=1 -> WDS_START_NETWORK rsp ok=1 hdl=0x…(cer=0)
+  -> WDS_GET_CUR_SETTINGS -> smoke UP (pdp_ip0 IPv4 -> UP, mtu=1500)
+```
+
+- 桥接版（`run-v97k8-smoke`，LTE 460-00）：`v4=10.151.51.2 gw=10.151.51.1 dns=120.196.165.7/221.179.38.7`（移动 DNS）。
+  **10 秒后静默 DOWN**。
+- 无桥版（`run-v97k9-nobridge`，cmdline 去掉 `bb=1/bb_uim_prov=1/dada_cc=1`，保留 `dada=1 dada_slot=1 bb_efs=1 bb_ipa=1`）：
+  **NR5G-SA** 注册，`v4=10.26.3.192`，**会话持续 ~4.5 分钟**，直到调制解调器自身 FATAL。
+
+### 两个根因
+
+1. **桥的 reconcile 会杀掉 smoke 的会话**：`hakios_bb_qmux.c` 的 WDS PKT_STATUS 处理 →
+   `qmux_wds_reconcile()` 在桥无活跃 WDS 客户端时回调 default_pdp_cb(false) → 清掉 `mpss_ipa_pdp_want_v4`
+   → `pdp_ip0 DOWN`，全程无打印。关桥后消失。正确修法（待源码重编内核时做）：
+   `m1_ipa_pdp_cb` 在 `ctx->smoke_pdp_owned` 时忽略 mux1 的 down 回调。
+2. **调制解调器 +310 s FATAL**：`rtsar_framework.c:3546: Smart Transmit License Check Failure (1,1,1)`，
+   modem 内部 RTS 授权检查失败（与拨号无关，Android 正常使用同一固件，可能与 RAM-shadow EFS 有关）。
+   `mpss_ssr_max=2` 时 SSR #1 干净恢复（`boot #1 MPSS READY in 582 ms`，EFS 回滚 ZERO LUN5 writes），
+   但 FATAL 拆线路径 `clear_req=true` 会清掉 smoke 触发位，不会自动重拨（按设计）。
+
+### iOS 侧尚缺两块（真数据面的最后缺口）
+
+1. **`hakios_ipa_boot_init()` 是死代码**（定义于 `hakios_ipa_v55.c`，无调用者）→ `pdp_ip0..3` ifnet
+   从未创建；`set_pdp_family_state` 的 `ifp != NULL` 分支从不生效，"UP" 只是 IPA 记账。
+   net_test `show`（getifaddrs）只看到 lo0/en0/utun0。
+2. **地址/路由配置代码不存在**：无 SIOCAIFADDR / ifnet_add_address / 默认路由任何实现。
+   需要：接线 boot_init（或从 L1 IPA start 后调用）+ 用 smoke 拿到的 v4/mask/gw/dns 配置 pdp_ip0 + 默认路由。
+   参考 K90（annibale）内核做法。两者都需要源码重编内核——先解决重编内核卡 `mld_domifattach` 的问题。
+
+### launchd 之谜（未解，已绕过）
+
+`LaunchDaemons/com.redwood.netdiag.plist` 从未被 launchd 导入：XML 内容与注册成功的
+`com.redwood.thermald` 完全同构、664 权限、manifest 字母序位置、克隆标签（com.redwood.smoke）均无效；
+同病的还有作者自己的 `metal-primer` 与 iOS 的 `gpsd/nearbyd`（后两者程序不在系统内）。
+跨镜像、跨运行恒定。暂以 rc.jobs 绕过，后续可在内核 D96e 钩子或 launchd 侧再查。
+
+### 窗口收尾行为
+
+900 s bounded run 正常 orderly shutdown；SSR 恢复后 `mpss_keep=0` 到窗关；
+每轮结束 `EFS LUN5 verify: CLEAN (0 disk bytes modified)`——EFS 安全门全程成立。
