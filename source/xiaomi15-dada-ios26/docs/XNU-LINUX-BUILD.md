@@ -103,10 +103,33 @@ XNU_SRC=$HOME/xnu-build/xnu-v97i XNU_ARCH=arm64e XNU_SDK_VERSION=26.0 \
 工具链与 iig 替身不同，地址会漂移，因此 V97k 那种按固定 VA 注入的二进制补丁必须对**重编产物**
 重新定位，不能直接复用 V97i 的地址常量。
 
+### 重编内核首次上机（2026-12-24 07:57）
+
+用同一 DSU payload 格式（XNUP + kernel/ramdisk/cmdline 三段）把 `mach.development.bcm2837`
+替换进 `dada97k4` 的诊断盘，其余 ramdisk/cmdline 不变，得到
+`/private/tmp/dada97i-rebuilt-src-test.bin`（212,020,992 字节，
+SHA `4437f85d61605ee5b29a1ab93d4520b4a66ee02b712237e7cfbdf268cb5a2474`）。
+`fastboot boot dsu-kit/dada92-usb.img` → `oem dsu` → `stage` → `oem run` 后：
+
+- 加载器正常识别三段：`payload entry 'kernel' size 125ab10`（19,245,840）、
+  `ramdisk size b7d8000`、`cmdline size 399`；`kernel va fffffff007004000..fffffff0086dab10`、
+  PAC 自测与 83e8 个指针签名全部通过；
+- 内核确实启动并打印了**自己**的版本串：
+  `Darwin Kernel Version 12377.121.6: Thu Dec 24 03:33:43 CST 2026; weizhehuanionghan:xnu-v97i/BUILD/obj/DEVELOPMENT_ARM64_BCM2837`；
+- 走到 `bsd_init` → `bsd_autoconf` → `loopattach`，停在 `[74.944712] mld_domifattach`
+  （lo0 的 IPv6 MLD 附着），此后 2 分钟内日志不再增长（连续三次 `oem log` +
+  `get_staged` 得到完全相同的 32,767 字节快照），未到 launchd/桌面。日志副本：
+  `logs/run-rebuilt-src/live1..3.log`；已 `fastboot -s xnuloader reboot` 回 Android。
+
+结论：**构建环境能产出可被 xnuloader 加载、能执行到 BSD 初始化的真内核**，但重编产物还不能直接
+日常使用；`mld_domifattach` 挂起需要先定位（优先看是否存在 panic/栈回溯、DEVELOPMENT 配置差异、
+以及 iig 替身缺失符号对 IOKit/网络初始化的影响），修好后再谈把 V97j/V97k 改动编进源码。
+
 ## 6. 后续
 
-1. 把重编内核按 `dsu-kit/` 的 payload 流程打包（kernel + cmdline + ramdisk）并上机验证；
-   未上机前不得把 `status.json` 的 `device_tested`、`release_ready` 标成 true。
+1. 已按 `dsu-kit/` 的 payload 流程打包并上机，能加载到 `bsd_init`，但卡在
+   `mld_domifattach`；先定位该挂起，再验证进桌面。未上机通过前不得把 `status.json` 的
+   `device_tested`、`release_ready` 标成 true。
 2. 若要让 `config_all`/kext 符号集也通过，需要给 iig 替身补齐全量 DriverKit 方法实现，
    或在 macOS 上用真 `iig` 生成 `.iig.cpp`。
 3. 蜂窝数据通路当前卡在 CommCenter 未发 WDS `0x0020 Start Network`（见
