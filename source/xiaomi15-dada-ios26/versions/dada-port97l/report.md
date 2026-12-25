@@ -761,3 +761,40 @@ stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
    全屏帧；去掉 `exec_deny=...SBRendererService` 的 m1fix5 录制轮已能看到 142 s 帧，但那轮
    状态栏为灰色无信号/或 M1 超时，需在 v97l7 成功轮再次亮屏确认）；未置
    device_tested / release_ready / complete。
+
+### 结论 22：按 nx789j 接线 `hakios_ipa_boot_init`（v97l8，2026-12-25）
+
+1. **缺口**：对照参考仓库 `GIT-LINCC/nx789j-hakios-ios26`，其
+   `bsd/dev/redwood_input.c` 在 `redwood_input_init()` 里无条件调用
+   `hakios_ipa_boot_init()`；我方同位置只调用了 `hakios_nx789j_modem_init()`，导致
+   驱动里的 `hakios_ipa_boot_init()`（`bb_ipa=1` 时 `hakios_ipa_init` + 挂载
+   `pdp_ip0..3` ifnet）是死代码，iOS 侧一直看不到 PDP 网卡。
+2. **改动**：`prefix/dada-port97l/ipa_boot_init_wire.patch`（基线 `bsd/dev/redwood_input.c`
+   sha256 前缀 `cb60113a`）在 `redwood_input_init()` 的
+   `redwood_wifi_init()/redwood_adsp_init()` 之后、`mpss_probe` 分支之前补：
+   `extern void hakios_ipa_boot_init(void);` 与 `hakios_ipa_boot_init();`。
+   它只做幂等 init 与 ifnet/proto_plumber 挂载，不启动 IPA 硬件，因此不破坏
+   v97l7「IPA 启动移到 MPSS READY 之后」的时序。
+3. **构建**：VM `xnu-build.sh -j6 build` 成功（`/private/tmp/build-v97l8.log`，EXIT=0），
+   宿主 Apple ld 经 `tools/host-relink-kernel.sh` 重链 + `strip -S` 得
+   `/private/tmp/rebuilt-kernel-v97l8`（19,245,944 B，SHA-256
+   `e828d10e9d999813076d20afdda858172c8e30fdc395b048355e8956bf1d77a4`）。
+4. **实机验证（完整日志，未加 `loader_log_tail`）**：payload
+   `/private/tmp/poster-v97l8-full.bin`（232,152,968 B，SHA-256
+   `701579343dcf144740c459efa3ca22b4c34acf8a244a99fbc282b8d68678ed46`，v97l8 内核 +
+   容器根盘 + 交付版蜂窝 cmdline、`loader_return_after=240`），
+   返回日志 `/private/tmp/v97l8-full.bin`（1,547,924 B，SHA-256
+   `31aad2dc08883513d86e30ee200dcb0e0a8c2a37263448a3a1d18f84b9d28ce4`）：
+   - `ipa-v55: boot_init enabled (bb_ipa=1, pdp_ip0..3 attached)` 出现 1 次；
+   - 后续 `interface pdp_ip0 congested_link set to 0` 多次出现，说明 pdp_ip0 已接入 BSD 协议栈；
+   - 无回归：`boot #0 MPSS READY in 627 ms`（115.22 s）、`modem_ready=1`（117.15 s，
+     `ipa_rdy=1`）、`D96i net reg=1 cs=2 ps=1 rat=12`、`usim0=7 primary=7`、
+     `D97f requests=12 done=12 errors=0`、`D97g assigned=31 forwarded=31`、
+     `D97h attach=3`、`D97i gate=7(ALREADY_ASSIGNED)`，无 panic，240 s 正常
+     `loader_return_after expired`。
+   - **仍未打通数据面**：全量日志中 `WDS` / `wds_` / `AppleIPAppender` 仍为 0，
+     `AppleBaseband` 侧没有 PDP 激活或地址/路由配置请求。说明「ifnet 不存在」是必要缺口
+     但非唯一缺口；下一步需查 CommCenter 为何在已注册后不发 WDS 激活（参考 nx789j
+     `docs/baseband/m0_commcenter_re.md` 的双 postponement 守卫、`mk_commcenter_bb.py`
+     及 `inject_bb26.c`），并实测 `net_test show` 是否列出 pdp_ip0..3（本轮替换的
+     `/redwood/bin/net_test` 为 smoke 版，`show` 无输出）。

@@ -1,0 +1,12 @@
+--- a/bsd/dev/redwood_input.c
++++ b/bsd/dev/redwood_input.c
+@@ -301,7 +301,9 @@
+ 	redwood_wifi_init();
+ 	redwood_adsp_init();
+ 	/* NX789J dependency port, no modem activation in the normal image. */
++	extern void hakios_ipa_boot_init(void);
+ 	extern void hakios_nx789j_modem_init(void);
++	hakios_ipa_boot_init();	/* boot-arg bb_ipa=1: SM8750 IPA v5.5 pdp_ip0..3 early attach (default 0: no-op) */
+ 	uint32_t mpss = 0;
+ 	if (PE_parse_boot_argn("mpss_probe", &mpss, sizeof(mpss)) && mpss != 0)
+ 		hakios_nx789j_modem_init();
