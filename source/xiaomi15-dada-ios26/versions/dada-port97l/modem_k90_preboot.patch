@@ -1,0 +1,51 @@
+--- a/bsd/dev/hakios_nx789j_modem.c
++++ b/bsd/dev/hakios_nx789j_modem.c
+@@ -14947,24 +14947,24 @@
+ 			rails_voted = true;
+ 		}
+ 
++		/* K90: 每次启动前先向 AOP 发 load_state=off 再 on，清掉上一轮/Android 遗留的 modem on 状态 */
++		(void)hakios_aop_send("{class: image, res: load_state, name: modem, val: off}");
++		sleep_ms(20);
+ 		aop_on = hakios_aop_send("{class: image, res: load_state, name: modem, val: on}");
+-		if (!aop_on || attempt > 0U) {
+-			say("mpss-m1:   boot #%u: AOP load_state=on=%s\n", attempt, aop_on ? "OK" : "FAIL");
++		if (!aop_on) {
++			say("mpss-m1:   boot #%u: AOP load_state=on=FAIL\n", attempt);
++		} else if (attempt > 0U) {
++			say("mpss-m1:   boot #%u: AOP load_state=off->on=OK\n", attempt);
+ 		}
+ 
+-		/* Prepare SMP2P out(428) on cold boot; re-enable IPCC client 2 on every boot (no premature SEND) */
++		/* K90 smp2p_mpss_init_preboot: 每次启动前都重建 SMP2P out(428)，避免重试残留位 */
+ 		hakios_mpss_state = 0;
++		smp2p_out_off = mpss_smp2p_setup_out_ex((volatile uint8_t *)smem_va, smem_sz,
++		    tcsr_va, ipcc_va, ipa_en);
+ 		if (smp2p_out_off == 0U) {
+-			smp2p_out_off = mpss_smp2p_setup_out_ex((volatile uint8_t *)smem_va, smem_sz,
+-			    tcsr_va, ipcc_va, ipa_en);
+-			if (smp2p_out_off == 0U) {
+-				goto attempt_teardown;
+-			}
+-			ctx->smp2p_out_off = smp2p_out_off;
+-		} else {
+-			wr32(ipcc_va + IPCC_REG_ENABLE, (IPCC_CLIENT_MPSS << 16) | IPCC_SIG_SMP2P);
+-			wr32(ipcc_va + IPCC_REG_ENABLE, (IPCC_CLIENT_MPSS << 16) | IPCC_SIG_GLINK);
+-		}
++			goto attempt_teardown;
++		}
++		ctx->smp2p_out_off = smp2p_out_off;
+ 
+ 		d96h_directory((const volatile uint8_t *)smem_va, smem_sz, "pre-auth");
+ 		/* v97l7: 重试(SSR)且 IPA 已启动时，在 modem 再次上电前通知 IPA 走 SSR BEFORE_POWERUP */
+@@ -14972,8 +14972,8 @@
+ 			hakios_ipa_ssr_before_powerup();
+ 		}
+ 
+-		/* Reset existing GLINK SMEM descriptor before boot #1+ PAS_AUTH_AND_RESET (no stale OUR_HEAD!) */
+-		if (attempt > 0U) {
++		/* K90 mpss_glink_init_preboot: 每次 PAS 鉴权前都清 GLINK SMEM 描述符（不仅重试） */
++		{
+ 			uint32_t gdesc_sz = 0U;
+ 			uint32_t gdesc_off = mpss_smem_find_item((const volatile uint8_t *)smem_va, smem_sz,
+ 			    ITEM_GLINK_DESC, &gdesc_sz);

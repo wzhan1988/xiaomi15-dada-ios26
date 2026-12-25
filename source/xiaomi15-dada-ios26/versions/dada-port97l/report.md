@@ -799,7 +799,7 @@ stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
      及 `inject_bb26.c`），并实测 `net_test show` 是否列出 pdp_ip0..3（本轮替换的
      `/redwood/bin/net_test` 为 smoke 版，`show` 无输出）。
 
-### 结论 23：独立 WDS 配置 IPv4 地址/路由成功，并定位 READY 超时与电池温度强相关（v97l9–v97l12，2026-12-25）
+### 结论 23：独立 WDS 配置 IPv4 地址/路由成功，并定位 READY 超时的跨启动状态（v97l9–v97l13，2026-12-25）
 
 1. **内核独立 WDS 联网（v97l9net）**：
    - 诊断轮确认 CommCenter 只发 WDS `BindMux(0x00a2)` / `SetClientIpFamilyPref(0x004d)`，
@@ -823,19 +823,39 @@ stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
      `PAS_AUTH_AND_RESET` 间隔由 15.3 s 降到 0.5 s；同时在 `D96i` NAS `reg=1/ps=1`
      时自动置 `mpss_ipa_smoke_req=1`（默认开启，`bb_auto_data=0` 可关）。
    - 但 v97l12 在加载仅 0.5 s 时仍超时，说明 FNV 不是 READY 超时根因。
-3. **READY 超时根因：设备电池温度 ≥42 °C**：
-   - 对比全部实机日志：成功轮 `dcpu batt=330..380`（33–38 °C）6/6 成功；失败轮
-     `batt=420..450`（42–45 °C）全部超时，且旧的成功 payload 在高温下复测同样超时
-     （`/private/tmp/v97l9net-retest-full.bin`，SHA-256
-     `97d8c63893cb2ba836b23d166d1539b644408c54eaab76528442ee1e32eb7829`）。因此
-     连跑多轮后电池升温到 42 °C 以上会导致 MPSS 不启动/不就绪；后续上机前需先冷却至
-     ≤38 °C。繁忙试机导致的“回归”实为热状态，并非源码删改。
+3. **READY 超时不是温度、也不是 FNV 或源码回归，而是 18:20 后跨启动持续状态**：
+   - **温度根因已证伪**：虽然成功轮 `batt=330..380`、部分失败轮 `batt=420..450`，但冷却至
+     35.8 °C 的 v97l12 轮（`/private/tmp/v97l12-auto-full.bin`，SHA-256
+     `d4b7544acb0bfca56a3552e25b9ff91aa81580afa7aa61fd122f559fbea17457`）仍 READY 超时；
+     v97l13 轮 `batt=360..400` 同样超时。温度不是原因，报告旧版本的“≥42 °C 根因”作废。
+   - **同一成功 payload 复测也失败**：18:06 成功的 `poster-v97l9net.bin`
+     （`/private/tmp/v97l9net-full.bin` SHA-256
+     `3056adcee6a7183743a14fcbe75726b6c563b6cba5d894671510c80f6f491e76`）在 18:40 重新 stage
+     同一文件仍超时（`/private/tmp/v97l9net-retest-full.bin` SHA-256
+     `97d8c63893cb2ba836b23d166d1539b644408c54eaab76528442ee1e32eb7829`）；日志显示加载
+     固件哈希、PAS rc/ans、代理投票、EFS gate、modem_a 分区均相同，排除 clean 构建回归。
    - v97l12 产物：内核 `/private/tmp/rebuilt-kernel-v97l12`（19,246,200 B，SHA-256
      `14a4652c78fa4a7fbf792e02743d11f3679bc246bb979f6080522732fbfccb32`）；payload
      `poster-v97l12-auto.bin`（232,165,512 B，SHA-256
      `ad44a6fd28c8e5481bf20b29527b76eb76a3290a6f79a39e9f93175e13350b55`，不含手动
-     smoke 的 root-new11）；高温轮日志 `/private/tmp/v97l12-auto-full.bin`
-     （SHA-256 `057847e36b8f406d5e705d1dab4a42c2e12c7af7973da34f4b43810f27ff0388`）。
-4. **待办**：设备冷却至 ≤38 °C 后复跑 `poster-v97l12-auto.bin` 验证自动拨号
+     smoke 的 root-new11）。
+4. **v97l13：抄 K90 预启动流程也未恢复 READY（19:22）**：
+   - 按 K90 `annibale_modem_boot.inc` 补齐：每次启动前先向 AOP 发 `load_state=on` 前先发
+     `load_state=off`；每次启动重建 SMP2P out(428)（原只在冷启动）；每次 PAS 鉴权前清 GLINK
+     SMEM 描述符（原只在重试时）。内核 `/private/tmp/rebuilt-kernel-v97l13`（SHA-256
+     `cd530b1ddbeac08d589c37d15433727f4c4df9617658f389b54ab7eab557a7f2`），payload
+     `poster-v97l13-auto.bin`（SHA-256
+     `77abc572ca2ca38ba851c3e90d7bd8417f8d490d22d016027089685cf3130fd9`）。
+   - 实机日志 `/private/tmp/v97l13-auto-full.bin`（SHA-256
+     `b9eee5d8dc9afbbfe4ad9d0900368f4ef851be726a508480e4a551bd2d18c6d9`）：
+     `boot #0/#1/#2` 均 `PAS_AUTH_AND_RESET rc=0 ans=0x0`、`D96g handshake ... aop=1 out=1`，
+     但 `first_item_ms=-1 ready_ms=-1`，`MPSS READY timeout`，与 18:20 后各轮一致。
+     日志还显示 Android 重启进入 DSU 时 `PAS pre-quiesce` 返回 `-3145800`（未鉴权），
+     `EFS gate load ready=1`，`rmtfs OPEN`/QMI 均未走到（说明 MPSS 在 READY 前就未执行）。
+   - 结论：现有证据指向 **18:20 后设备侧跨启动持久硬件/固件状态**（AOP/modem 子系统 warm
+     boot 状态），不是温度、不是 FNV、不是本次源码删除；下一步需要一次彻底断电冷启动
+     （关机后音量下+电源进 fastboot）再验证，或对照 Android 实际 PIL/AOP 状态机。
+     在此之前不置 device_tested / release_ready / complete。
+5. **待办**：彻底断电冷启后复跑 `poster-v97l13-auto.bin` 验证 MPSS READY 与自动拨号
    (`auto data trigger` → `smoke netcfg rc=0` → `pdp_ip0 inet` → TCP)；随后再接
-   configd/DNS 与状态栏；在此之前不置 device_tested / release_ready / complete。
+   configd/DNS、K90 用户态状态栏注入与 CommCenter 激活。
