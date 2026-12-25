@@ -1,22 +1,55 @@
 --- a/src/init.c
 +++ b/src/init.c
-@@ -199,6 +199,18 @@
- 	check(bind_dir(in_image("/xpc"), "/flash/System/Library/xpc"), "our launchd jobs, not iOS's");
+@@ -173,6 +173,21 @@
+ }
+ 
+ static void
++overlay_commcenter(const char *support)
++{
++	struct stat st;
++
++	if (stat(in_image("/cc/CommCenter"), &st) != 0) {
++		return;
++	}
++	int ok = mount("bindfs", support, MNT_RDONLY | MNT_UNION, (void *)in_image("/cc")) == 0;
++	if (!ok) {
++		printf("  bindfs /cc on %s, union: %s\n", support, strerror(errno));
++	}
++	check(ok, "patched CommCenter over the iOS CoreTelephony Support");
++}
++
++static void
+ flash_root(const char *dev)
+ {
+ 	static char buf[8192];
+@@ -199,19 +214,7 @@
+ 	    bind_dir(in_image("/xpc"), "/flash/System/Library/xpc"), "our launchd jobs, not iOS's");
  	check(bind_dir(in_image("/hal"), "/flash/System/Library/Audio/Plug-Ins/HAL"),
  	    "our audio device, not Apple's plug-ins");
-+	if (stat(in_image("/cc/CommCenter"), &fw_st) == 0) {
-+		/*
-+		 * CommCenter postponement-patched copy lives in our small image; overlay it over the
-+		 * read-only system volume without touching the flash partition. MNT_UNION keeps the
-+		 * stock Support files (dbs, helpers) visible under our overlay directory.
-+		 */
-+		ok = mount("bindfs", "/flash/System/Library/Frameworks/CoreTelephony.framework/Support",
-+		    MNT_RDONLY | MNT_UNION, (void *)in_image("/cc")) == 0;
-+		if (!ok) {
-+			printf("  bindfs /cc on CoreTelephony Support, union: %s\n", strerror(errno));
-+		}
-+		check(ok, "patched CommCenter over the iOS CoreTelephony Support");
-+	}
+-	if (stat(in_image("/cc/CommCenter"), &fw_st) == 0) {
+-		/*
+-		 * CommCenter postponement-patched copy lives in our small image; overlay it over the
+-		 * read-only system volume without touching the flash partition. MNT_UNION keeps the
+-		 * stock Support files (dbs, helpers) visible under our overlay directory.
+-		 */
+-		ok = mount("bindfs", "/flash/System/Library/Frameworks/CoreTelephony.framework/Support",
+-		    MNT_RDONLY | MNT_UNION, (void *)in_image("/cc")) == 0;
+-		if (!ok) {
+-			printf("  bindfs /cc on CoreTelephony Support, union: %s\n", strerror(errno));
+-		}
+-		check(ok, "patched CommCenter over the iOS CoreTelephony Support");
+-	}
++	overlay_commcenter("/flash/System/Library/Frameworks/CoreTelephony.framework/Support");
  	if (stat("/fw", &fw_st) == 0) {
  		/* the audio DSP's firmware and the speakers' configuration, from the RAM image as in a RAM boot */
  		check(synthetic_dir("/flash/fw") && bind_dir("/fw", "/flash/fw"), "the firmware on /fw (adsp=1, sound=N)");
+@@ -1646,6 +1649,9 @@
+ 	test_dynamic();
+ 	test_devices();
+ 	test_time();
++	if (!flash_root_mode) {
++		overlay_commcenter("/System/Library/Frameworks/CoreTelephony.framework/Support");
++	}
+ 
+ 	printf("\n=== %d checks, %d failed ===\n", checks, failures);
+ 	/* daemons that do not run as root get the console as their standard error too */
