@@ -148,12 +148,10 @@
  #define MPSS_M1_DEFAULT_DMS_POLL_S  5U
  #define NX_TCSR_LOCK_OWNER_MPSS     2U          /* SMEM_HOST_MPSS (1) + 1 */
  
-@@ -14285,6 +14386,35 @@
- 		strlcpy(l2_stats.crash_reason, crash_buf, sizeof(l2_stats.crash_reason));
- 	}
+@@ -14287,6 +14388,35 @@
  	lck_mtx_unlock(&modem_l1_lock);
-+}
-+
+ }
+ 
 +/*
 + * READY 超时现场只读快照：打印 SMP2P out(428) 条目值（master-kernel/ipa）。
 + * 注意：不要在这里读 MSS/QDSP6SS(0x04080000) 寄存器——超时时该窗口访问会触发
@@ -181,9 +179,11 @@
 +	say("mpss-m1:   timeout diag SMP2P out(428) off=0x%x sz=%u ok=%d flags=0x%x valid=%u total=%u "
 +	    "master-kernel=%d:0x%x ipa=%d:0x%x\n", off, sz, ok, ow.flags, (unsigned)ow.valid, (unsigned)ow.total,
 +	    mk, mk >= 0 ? ow.entry[mk].value : 0U, ia, ia >= 0 ? ow.entry[ia].value : 0U);
- }
- 
++}
++
  /* Notify ADSP QMI SSCTL v2 (service 43) of MPSS lifecycle transitions so ADSP tears down
+  * its peer MPSS<->ADSP GLINK channels cleanly before MPSS SSR reboot (avoids glink_channel_migration assert). */
+ static __attribute__((noinline)) void
 @@ -14404,8 +14534,13 @@
  	}
  	(void)PE_parse_boot_argn("bb_ipa", &bb_ipa_arg, sizeof(bb_ipa_arg));
@@ -224,7 +224,76 @@
  
  		/* Record previous SMP2P RESTART_DONE polarity before restart so stale FATAL/READY bits are ignored */
  		if (attempt > 0U) {
-@@ -14910,13 +15056,14 @@
+@@ -14800,66 +14946,8 @@
+ 		}
+ 
+ 		d96h_directory((const volatile uint8_t *)smem_va, smem_sz, "pre-auth");
+-		/*
+-		 * IPA BEFORE_POWERUP (strictly gated on bb_ipa=1):
+-		 * Bring up IPA v5.5 / GSI v5.5 / SMMU / PAS 15 and advertise SMP2P "ipa"
+-		 * clock-valid+enabled BEFORE PAS_AUTH_AND_RESET(modem).
+-		 */
+-		if (ipa_en && !ctx->ipa_hw_started) {
+-			struct hakios_ipa_ops ipa_ops;
+-			memset(&ipa_ops, 0, sizeof(ipa_ops));
+-			ipa_ops.rpmh_vote = m1_ipa_rpmh_vote;
+-			ipa_ops.pas_load_ipa_fws = m1_ipa_pas_load;
+-			ipa_ops.pas_shutdown_ipa_fws = m1_ipa_pas_shutdown;
+-			ipa_ops.smp2p_set_clk = m1_ipa_smp2p_set_clk;
+-			ipa_ops.qmi_send = m1_ipa_qmi_send;
+-			ipa_ops.log_fn = m1_ipa_log;
+-			int irc = hakios_ipa_init(&ipa_ops, ctx);
+-			if (irc == 0) {
+-				uint32_t q6_smem_sz = 0U;
+-				uint32_t q6_smem_off = mpss_smem_find_item((const volatile uint8_t *)smem_va, smem_sz,
+-				    HAKIOS_IPA_Q6_SMEM_ITEM, &q6_smem_sz);
+-				if (q6_smem_off == 0U) {
+-					uint32_t cl = 0U, psz = 0U;
+-					uint32_t part_off = smem_find_partition_ro((const volatile uint8_t *)smem_va,
+-					    smem_sz, SMEM_HOST_APPS, SMEM_HOST_MPSS, &cl, &psz);
+-					if (part_off != 0U && mpss_smem_alloc_item((volatile uint8_t *)smem_va,
+-					    smem_sz, tcsr_va, part_off, HAKIOS_IPA_Q6_SMEM_ITEM,
+-					    HAKIOS_IPA_Q6_SMEM_SIZE)) {
+-						q6_smem_off = mpss_smem_find_item((const volatile uint8_t *)smem_va,
+-						    smem_sz, HAKIOS_IPA_Q6_SMEM_ITEM, &q6_smem_sz);
+-						if (q6_smem_off != 0U && q6_smem_off + q6_smem_sz <= smem_sz) {
+-							for (uint32_t a = 0U; a + 4U <= q6_smem_sz; a += 4U) {
+-								smem_wr32((volatile uint8_t *)smem_va, smem_sz,
+-								    q6_smem_off + a, 0U);
+-							}
+-							dsb_sy();
+-						}
+-					}
+-				}
+-				if (q6_smem_off != 0U && q6_smem_sz >= HAKIOS_IPA_Q6_PERIPH_STATS_SIZE &&
+-				    q6_smem_off + q6_smem_sz <= smem_sz) {
+-					int src = hakios_ipa_set_q6_smem(
+-					    (void *)((uintptr_t)smem_va + (uintptr_t)q6_smem_off),
+-					    smem_pa + (uint64_t)q6_smem_off, q6_smem_sz);
+-					if (src != 0) {
+-						say("mpss-ipa:  Q6 SMEM item %u ready (off=0x%x pa=0x%llx sz=0x%x rc=%d)\n",
+-						    HAKIOS_IPA_Q6_SMEM_ITEM, q6_smem_off,
+-						    (unsigned long long)(smem_pa + (uint64_t)q6_smem_off),
+-						    q6_smem_sz, src);
+-					}
+-				} else {
+-					say("mpss-ipa:  Q6 SMEM item %u alloc/lookup unavailable (off=0x%x sz=0x%x)\n",
+-					    HAKIOS_IPA_Q6_SMEM_ITEM, q6_smem_off, q6_smem_sz);
+-				}
+-				irc = hakios_ipa_hw_start();
+-			}
+-			if (irc == 0) {
+-				ctx->ipa_hw_started = true;
+-			} else {
+-				say("mpss-ipa:  IPA v5.5 HW start failed rc=%d (continuing MPSS boot without IPA)\n", irc);
+-			}
+-		} else if (ipa_en && ctx->ipa_hw_started && attempt > 0U) {
++		/* v97l7: 重试(SSR)且 IPA 已启动时，在 modem 再次上电前通知 IPA 走 SSR BEFORE_POWERUP */
++		if (ipa_en && ctx->ipa_hw_started && attempt > 0U) {
+ 			hakios_ipa_ssr_before_powerup();
+ 		}
+ 
+@@ -14910,13 +14998,14 @@
  		uint32_t diag_last = ~0U, diag_count = 0U;
  		uint32_t polls97 = 0U, first97 = ~0U;
  		uint64_t diag_next = 0ULL;
@@ -241,7 +310,7 @@
  		    __atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) == 0U) {
  			struct mpss_smp2p_item in_w;
  			uint32_t cur_state = 0U;
-@@ -15040,6 +15187,7 @@
+@@ -15040,11 +15129,72 @@
  			mpss_read_crash_reason((const volatile uint8_t *)smem_va, smem_sz, crash_buf, sizeof(crash_buf));
  			say("mpss-m1:   boot #%u MPSS READY timeout (crash=\"%s\")\n",
  			    attempt, crash_buf[0] ? crash_buf : "(none)");
@@ -249,7 +318,72 @@
  			if (ctx->ipa_hw_started) {
  				hakios_ipa_dump_fault_regs("ready_timeout");
  			}
-@@ -15126,7 +15274,11 @@
+ 			goto attempt_teardown;
+ 		}
++		/*
++		 * v97l7: IPA BEFORE_POWERUP 延后到 MPSS READY 之后再启动（放在 PAS_AUTH_AND_RESET(modem) 之前会偶发
++		 * modem READY timeout：rec11(-) vs rec13(bb_ipa=0,+READY 594ms) 与 haotian register 模式证据）。
++		 * 启动内容不变（IPA v5.5 / GSI v5.5 / SMMU / PAS 15 + SMP2P "ipa" clock-valid+enabled）。
++		 */
++		if (ipa_en && !ctx->ipa_hw_started) {
++			struct hakios_ipa_ops ipa_ops;
++			memset(&ipa_ops, 0, sizeof(ipa_ops));
++			ipa_ops.rpmh_vote = m1_ipa_rpmh_vote;
++			ipa_ops.pas_load_ipa_fws = m1_ipa_pas_load;
++			ipa_ops.pas_shutdown_ipa_fws = m1_ipa_pas_shutdown;
++			ipa_ops.smp2p_set_clk = m1_ipa_smp2p_set_clk;
++			ipa_ops.qmi_send = m1_ipa_qmi_send;
++			ipa_ops.log_fn = m1_ipa_log;
++			int irc = hakios_ipa_init(&ipa_ops, ctx);
++			if (irc == 0) {
++				uint32_t q6_smem_sz = 0U;
++				uint32_t q6_smem_off = mpss_smem_find_item((const volatile uint8_t *)smem_va, smem_sz,
++				    HAKIOS_IPA_Q6_SMEM_ITEM, &q6_smem_sz);
++				if (q6_smem_off == 0U) {
++					uint32_t cl = 0U, psz = 0U;
++					uint32_t part_off = smem_find_partition_ro((const volatile uint8_t *)smem_va,
++					    smem_sz, SMEM_HOST_APPS, SMEM_HOST_MPSS, &cl, &psz);
++					if (part_off != 0U && mpss_smem_alloc_item((volatile uint8_t *)smem_va,
++					    smem_sz, tcsr_va, part_off, HAKIOS_IPA_Q6_SMEM_ITEM,
++					    HAKIOS_IPA_Q6_SMEM_SIZE)) {
++						q6_smem_off = mpss_smem_find_item((const volatile uint8_t *)smem_va,
++						    smem_sz, HAKIOS_IPA_Q6_SMEM_ITEM, &q6_smem_sz);
++						if (q6_smem_off != 0U && q6_smem_off + q6_smem_sz <= smem_sz) {
++							for (uint32_t a = 0U; a + 4U <= q6_smem_sz; a += 4U) {
++								smem_wr32((volatile uint8_t *)smem_va, smem_sz,
++								    q6_smem_off + a, 0U);
++							}
++							dsb_sy();
++						}
++					}
++				}
++				if (q6_smem_off != 0U && q6_smem_sz >= HAKIOS_IPA_Q6_PERIPH_STATS_SIZE &&
++				    q6_smem_off + q6_smem_sz <= smem_sz) {
++					int src = hakios_ipa_set_q6_smem(
++					    (void *)((uintptr_t)smem_va + (uintptr_t)q6_smem_off),
++					    smem_pa + (uint64_t)q6_smem_off, q6_smem_sz);
++					if (src != 0) {
++						say("mpss-ipa:  Q6 SMEM item %u ready (off=0x%x pa=0x%llx sz=0x%x rc=%d)\n",
++						    HAKIOS_IPA_Q6_SMEM_ITEM, q6_smem_off,
++						    (unsigned long long)(smem_pa + (uint64_t)q6_smem_off),
++						    q6_smem_sz, src);
++					}
++				} else {
++					say("mpss-ipa:  Q6 SMEM item %u alloc/lookup unavailable (off=0x%x sz=0x%x)\n",
++					    HAKIOS_IPA_Q6_SMEM_ITEM, q6_smem_off, q6_smem_sz);
++				}
++				irc = hakios_ipa_hw_start();
++			}
++			if (irc == 0) {
++				ctx->ipa_hw_started = true;
++			} else {
++				say("mpss-ipa:  IPA v5.5 HW start failed rc=%d (continuing MPSS boot without IPA)\n", irc);
++			}
++		}
+ 
+ 		/* Establish GLINK ("IPCRTR") channel */
+ 		{
+@@ -15126,7 +15276,11 @@
  			    ctx->ssr_tr.window_restarts, t_m1_start, 0ULL, efs_ready,
  			    ctx->proxy_tr.held_mask, ctx->proxy_tr.handover_seen, ready_ms, false, "");
  
@@ -262,10 +396,22 @@
  			while (__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) == 0U && !glp->broken) {
  				uint64_t now = now_ms();
  				bool did_work = false;
-@@ -15846,6 +15998,20 @@
+@@ -15308,7 +15462,8 @@
+ 					}
+ 				}
+ 
+-				if (!keep && !ssr_max && (ctx->bb_bridge_active || m2_en) && ctx->efs_ready &&
++				/* m1fix5 诊断：keep=1 常驻模式下同样做只读轮询（D96i/D97i/D96j 快照），便于长期取证 */
++				if (!ssr_max && (ctx->bb_bridge_active || m2_en) && ctx->efs_ready &&
+ 				    glp->open && !glp->broken && now >= t_sess)
+ 				{
+ 					unsigned last = ctx->d96i.round;
+@@ -15844,8 +15999,22 @@
+ 				    ctx->ssr_tr.window_restarts, t_m1_start, 0ULL, efs_ready,
+ 				    ctx->proxy_tr.held_mask, false, ready_ms, fatal, crash_buf);
  				(void)mpss_m1_wait_ms_leeway(backoff_ms, 0U);
- 				continue;
- 			}
++				continue;
++			}
 +		} else if (ready_ms < 0) {
 +			bool stop_req = (__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) != 0U);
 +			if (!stop_req && shut_core == 0 && shut_dtb == 0 && pas_core_dtb_clear &&
@@ -275,8 +421,8 @@
 +				    attempt, ready_timeout_retries, MPSS_M1_READY_TIMEOUT_RETRY_MAX,
 +				    shut_core, shut_dtb, dsm_unassigned_ok ? 1U : 0U);
 +				sleep_ms(200);
-+				continue;
-+			}
+ 				continue;
+ 			}
 +			say("mpss-m1:   boot #%u READY timeout retries exhausted (%u/%u shut=%d/%d dsm=%u)\n",
 +			    attempt, ready_timeout_retries, MPSS_M1_READY_TIMEOUT_RETRY_MAX,
 +			    shut_core, shut_dtb, dsm_unassigned_ok ? 1U : 0U);

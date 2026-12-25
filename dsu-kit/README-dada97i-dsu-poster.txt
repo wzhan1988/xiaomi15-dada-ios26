@@ -20,11 +20,14 @@ root-new6（含激活 hook 的新 libredwood26.dylib），cmdline 仍 897 字节
 2026-12-25 07:36 更新：内核换为 v97l6（见文末「基带 MPSS 启动健壮化」），
 根盘不变，cmdline 不变（仅刷新 epoch）。
 
+2026-12-25 12:26 更新：内核换为 v97l7（见文末「IPA 后置与 MPSS READY 超时对照」），
+根盘不变，cmdline 仅把 mpss_keep=0 改为 mpss_keep=1（modem 常驻，不再 60 秒关断）。
+
 文件信息
 --------
   文件名   dsu-kit/dada97i-dsu-poster.bin
-  大小     232,152,984 字节
-  SHA-256  f850c69f90e8927615db81d66fedb7884254aa1bf8fc9ef730c360ef6296c503
+  大小     232,152,952 字节
+  SHA-256  7f1b64d4803aa32c6da89a8bf2176e6b7995beb503b13ecc513089219810bb12
 
 与 dada97i-dsu-varfix.bin 的差异
 --------------------------------
@@ -252,3 +255,42 @@ cmdline 仅 epoch 不同）：5 轮（m3-1..m3-5）全部 SUCCESS——
 
 局限：失败未复现，本次属「减少误杀 + 自动重试 + 复发诊断」的健壮化，不保证根除；
 若复发，用新增 timeout diag 行继续定位。未把本镜像标记为 device_tested / release_ready / complete。
+
+IPA 后置与 MPSS READY 超时对照（2026-12-25，v97l7）
+----------------------------------------------
+v97l6 上机后又复现 MPSS READY 超时：交付盘（keep=0，v97l6 内核）在 07:45（ui1）、
+11:51（rec10）、12:03（rec11）三轮 `boot #0/#1/#2 MPSS READY timeout (crash="(none)")`
+→ retries exhausted → `END M1`（modem 没起来，iOS 显示无服务/无注册）。对照成功轮
+（m1fix5-A.log）与失败轮（rec11）首个 boot 尝试的 `mpss` 行逐行 diff：从 START M1 到
+`modem (PAS 0x4): PAS_AUTH_AND_RESET rc=0 ans=0x0` 完全一致（固件 fnv 0x1d0d1fd2675e033a、
+ok=44 fail=0），唯一差别在 TZ 返回后 modem 核始终不创建 SMP2P item（失败：
+`D96g status=1 bytes=0 valid=0 total=0`、`D96h directory count=4 mask=0x39`；成功：
+`bytes=340 valid=2 slave=1`、`count=8 mask=0x3f` → `READY in 591 ms`）。
+参考同类项目 haotian-hakios（小米 15 Pro / SM8750）的 register 模式不启 IPA 即可
+`SMP2P READY +745 ms → SIM READY → NAS 注册`；而我们流程在 modem PAS 之前有一段
+IPA BEFORE_POWERUP（ipa_fws PAS 0xf 认证 + IPA hw_start + SMMU/GSI + 8 路 rails）。
+
+对照实验：
+  rec13（同 m1fix5 内核、cmdline `bb_ipa=0` 去掉 `bb_uim_prov`、keep=1）：
+    `boot #0 MPSS READY in 594 ms`、`modem_ready=1 (+1983 ms, ... ipa_rdy=0)`、
+    `D96i net round=1..3 reg=1 cs=2 ps=1 rat=12`、`sim usim0=7 primary=7`、
+    `D97f exchange requests=12 done=12 errors=0`，无 END M1。
+  rec14（v97l7：把整段 IPA BEFORE_POWERUP 搬到 `MPSS READY` 之后执行；保留 SSR 重试的
+    `hakios_ipa_ssr_before_powerup()` 在认证前调用；`bb_ipa=1 bb_uim_prov=1 keep=1`）：
+    `MPSS READY in 657 ms`（之前不再有 mpss-ipa 行）→ `mpss-ipa: HW start OK` →
+    `state -> DATA_READY` → `modem_ready=1 (+1975 ms, dms=1 nas=1 uim=1 wds=1 wda=1
+    dpm=1 ipa_rdy=1)` → `D96i net round=1..3 reg=1 cs=2 ps=1 rat=12`、`usim0=7 primary=7`、
+    `D97h attach=3 nas_local=19 nas_route=14`、`requests=12 done=12 errors=0`，无 END M1。
+
+内核 v97l7（19,245,944 字节，SHA-256
+e54d013df67ea0d17c1a0fc2acec83e4c59e9c825d1c5dabc9f3f03209b630f9；
+补丁 versions/dada-port97l/modem_mpss_ready_fix.patch，orig→当前往返校验一致，
+含 v97l6 全部健壮化 + v97l7 IPA 后置 + keep=1 profile 放宽）。
+交付盘 cmdline：在 v97l6 基础上仅 `mpss_keep=0` → `mpss_keep=1`。
+
+局限（如实）：
+- rec13 / rec14 各 1 轮成功、超时本身是偶发（3/16 左右），还不足以统计证明根因为 IPA 前置，
+  但方向与 haotian 的既有真机证据一致（其 modem 注册链路完全不依赖前置 IPA）。
+- keep=1 + IPA 后置下 UI 状态栏是否在 60 秒后持续显示信号，尚未在亮屏状态下录到证据
+  （录制帧停在 80 秒锁屏：SBRendererService 79 秒 abort 后无新全屏帧）；需用户亮屏确认。
+- 未把本镜像标记为 device_tested / release_ready / complete。

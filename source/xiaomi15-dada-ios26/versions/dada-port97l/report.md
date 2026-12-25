@@ -723,3 +723,41 @@ stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
 - UI 状态栏是否在 60 s 之后持续显示信号需实机屏幕确认；确认后把交付盘换成 keep=1 版并更新 SHA/README。
 - 交付盘暂未替换（仍 v97l6）；`device_tested` / `release_ready` / `complete` 仍未置真。
 - READY 超时根因（TZ rc=0 但固件不出 READY）仍需安全诊断手段（不能用会 panic 的 QDSP6SS 读）。
+
+
+### 结论 21：MPSS READY 超时复现、与 IPA 前置的对照及 v97l7（IPA 后置）（2026-12-25）
+
+1. **复现**：v97l6 交付盘（keep=0）与 keep=1 录制盘（m1fix5）在 07:45 ui1、11:51 rec10、
+   12:03 rec11 一轮/多轮出现 `boot #0/#1/#2 MPSS READY timeout (crash="(none)")` →
+   retries exhausted → `END M1 (state=m1_stopped)`（modem 未起，iOS 桌面状态栏灰色信号格、
+   无注册）。修 m1fix3 的 MSS 诊断后不再 panic，3 次重试完整跑完。
+2. **逐行 diff**（成功 m1fix5-A.log vs 失败 rec11，首个 boot 尝试的 mpss 行）：START M1 →
+   `modem (PAS 0x4): PAS_AUTH_AND_RESET rc=0 ans=0x0` 完全一致（固件 fnv
+   0x1d0d1fd2675e033a、ok=44 fail=0），唯一差别是 TZ 返回后 modem 核不创建 SMP2P item：
+   失败 `D96g status=1 bytes=0 valid=0 total=0`、`D96h count=4 mask=0x39`；成功
+   `bytes=340 valid=2 slave=1 state=0x4→0x6`、`count=8 mask=0x3f` → READY 591 ms。
+   超时诊断：`SMP2P out(428) ... master-kernel=0:0x0 ipa=1:0x3`（重试轮 ipa=1:0x0）。
+3. **参考与假设**：haotian-hakios（Xiaomi 15 Pro / SM8750，DADA_NETWORK.md 以本仓库 dada
+   V97i modem 驱动为参考）register 模式不启 IPA 即 `SMP2P READY +745 ms → SIM READY →
+   NAS 注册 4 bars`；我们流程在 modem PAS 之前有整段 IPA BEFORE_POWERUP（ipa_fws PAS 0xf +
+   hw_start + SMMU/GSI + rails）。
+4. **对照实验**：
+   - rec13（m1fix5 内核，`bb_ipa=0` 并去掉 `bb_uim_prov`，keep=1）：`READY in 594 ms`、
+     `modem_ready=1 (+1983 ms, ipa_rdy=0)`、`reg=1 rat=12`、`usim0=7`、requests 12 done 0 err，
+     无 END M1 —— 不启 IPA 时 READY 正常且已注册。
+   - **v97l7 代码改动**：把 IPA BEFORE_POWERUP 整段从 modem 认证前搬到 `MPSS READY` 之后；
+     认证前仅保留 SSR 重试时的 `hakios_ipa_ssr_before_powerup()`；其余不动。内核
+     `/private/tmp/rebuilt-kernel-v97l7`（19,245,944 B，SHA-256
+     e54d013df67ea0d17c1a0fc2acec83e4c59e9c825d1c5dabc9f3f03209b630f9）。
+   - rec14（v97l7，`bb_ipa=1 bb_uim_prov=1 keep=1`）：`READY in 657 ms`（之前无 mpss-ipa 行）
+     → `mpss-ipa: HW start OK` → `DATA_READY` → `modem_ready=1 (+1975 ms, 全 1, ipa_rdy=1)`
+     → `D96i net round=1..3 reg=1 cs=2 ps=1 rat=12`、`usim0=7 primary=7`、
+     `D97h attach=3 nas_local=19 nas_route=14`、requests 12 done 12 err 0，无 END M1。
+5. **交付**：交付盘更新为 v97l7（keep=1，232,152,952 B，SHA-256
+   7f1b64d4803aa32c6da89a8bf2176e6b7995beb503b13ecc513089219810bb12），
+   patch 重生成（orig→当前，431 行，往返校验一致），README/SHA 已同步；commit 见下。
+6. **局限**：rec13/14 各 1 轮，超时本身偶发，尚不能统计证明根因就是 IPA 前置；UI 状态栏在
+   60 s 后是否持续显示信号仍未在亮屏下录到（SBRendererService 79 s abort 导致 80 s 后无新
+   全屏帧；去掉 `exec_deny=...SBRendererService` 的 m1fix5 录制轮已能看到 142 s 帧，但那轮
+   状态栏为灰色无信号/或 M1 超时，需在 v97l7 成功轮再次亮屏确认）；未置
+   device_tested / release_ready / complete。
