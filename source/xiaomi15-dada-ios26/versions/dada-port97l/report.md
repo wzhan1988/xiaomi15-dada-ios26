@@ -859,3 +859,28 @@ stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
 5. **待办**：彻底断电冷启后复跑 `poster-v97l13-auto.bin` 验证 MPSS READY 与自动拨号
    (`auto data trigger` → `smoke netcfg rc=0` → `pdp_ip0 inet` → TCP)；随后再接
    configd/DNS、K90 用户态状态栏注入与 CommCenter 激活。
+
+### 结论 24：构建审计与「成功」口径纠正（2026-12-25）
+
+用户质疑「从第一版编译起就没有成功过、先查编译错误」。离线审计结果：
+
+1. **重编链路没有编译/链接错误**：
+   - v97l13 的 `/private/tmp/build-v97l13.log` 无 `error:`，只有 make 的
+     `jobserver unavailable: using -j1` 警告；`hakios_nx789j_modem.o` 时间戳 19:20:02
+     随本次源码重编，`mach.development.bcm2837` 19:20:02 同步重链；
+   - `rebuilt-kernel-v97l13` 中可检出本轮新增字符串
+     `AOP load_state=off->on=OK`、`pre-boot GLINK desc zeroed`、`smoke netcfg v4=`，
+     证明改动确实编译并链接进内核；
+   - `prepare_v97i.py` 相对 `current/sources.json` 列出 13 个改动文件，全部是本项目
+     既有补丁/调试改动（modem/ipa/qmux/GPU/mini/input/Baseband 等），不是源码缺失；
+     但发现宿主 `xnu-dada-v97i` 与 VM `xnu-v97i` 的 `hakios_dada_dpu.c` 存在不一致，
+     后续重编前必须先统一两边源码树。
+2. **「成功」口径纠正**：
+   - `current/README.md` 第 15 行（作者原文）写的是：蜂窝「日用版不开启蜂窝诊断，
+     桥接版只运行约 60 秒」——V97i 源码本身不是常驻可用蜂窝，而是 60 s 诊断桥；
+   - 结论 12 的「中国移动 + 信号格」来自 test16 的 60 s M1 窗口内录制；结论 23 的
+     `smoke netcfg`/TCP 是 `net_test` 手动触发，不是 iOS 常驻蜂窝；
+   - 因此「界面持续有信号/可日用数据」从未达成；此前把窗口内出现信号写成“成功”不准确。
+3. **下一步转向**：停止改自写 M1 诊断路径并停止无结论试机；直接移植参考项目已验证的
+   完整蜂窝实现（优先 nx789j `inject_bb26` + `mk_commcenter_bb.py` 的 23G90 CommCenter
+   补丁与 K90 用户态蜂窝注入），先静态构建、离线校验并提交，再决定上机验证。
