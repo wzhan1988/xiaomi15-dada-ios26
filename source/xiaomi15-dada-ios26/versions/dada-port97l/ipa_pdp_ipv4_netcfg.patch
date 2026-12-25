@@ -1,0 +1,87 @@
+--- a/bsd/dev/hakios_ipa_v55.c
++++ b/bsd/dev/hakios_ipa_v55.c
+@@ -32,6 +32,9 @@
+ #include <net/if_types.h>
+ #include <net/kpi_interface.h>
+ #include <net/kpi_protocol.h>
++#include <net/route.h>
++#include <sys/proc.h>
++#include <netinet/in_var.h>
+ #include <netinet/in.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/errno.h>
+@@ -6933,6 +6936,64 @@
+ }
+ 
+ int
++hakios_ipa_set_pdp_ipv4(uint8_t mux_id, uint32_t addr_host, uint32_t mask_host, uint32_t gw_host)
++{
++#ifndef HAKIOS_IPA_HOST_TEST
++	if (!g_ipa.initialized || mux_id < HAKIOS_IPA_MUX_MIN || mux_id > HAKIOS_IPA_MUX_MAX) {
++		return EINVAL;
++	}
++	if (addr_host == 0U) {
++		return EINVAL;
++	}
++	struct ipa_pdp_ctx *pdp = &g_ipa.pdp[mux_id - 1U];
++	ifnet_t ifp = pdp->ifp;
++	if (ifp == NULL) {
++		return ENXIO;
++	}
++	if (mask_host == 0U) {
++		mask_host = 0xFFFFFFFFU;
++	}
++	if (gw_host == 0U) {
++		gw_host = addr_host;
++	}
++	struct in_aliasreq ifra;
++	bzero(&ifra, sizeof(ifra));
++	strlcpy(ifra.ifra_name, ifnet_name(ifp), sizeof(ifra.ifra_name));
++	ifra.ifra_addr.sin_len = sizeof(struct sockaddr_in);
++	ifra.ifra_addr.sin_family = AF_INET;
++	ifra.ifra_addr.sin_addr.s_addr = htonl(addr_host);
++	ifra.ifra_dstaddr.sin_len = sizeof(struct sockaddr_in);
++	ifra.ifra_dstaddr.sin_family = AF_INET;
++	ifra.ifra_dstaddr.sin_addr.s_addr = htonl(gw_host);
++	ifra.ifra_mask.sin_len = sizeof(struct sockaddr_in);
++	ifra.ifra_mask.sin_family = AF_INET;
++	ifra.ifra_mask.sin_addr.s_addr = htonl(mask_host);
++	int err = in_control(NULL, SIOCAIFADDR, (caddr_t)&ifra, ifp, kernproc);
++	if (err != 0 && err != EEXIST) {
++		return err;
++	}
++	struct sockaddr_in dst, gw, mask;
++	bzero(&dst, sizeof(dst));
++	bzero(&gw, sizeof(gw));
++	bzero(&mask, sizeof(mask));
++	dst.sin_len = gw.sin_len = mask.sin_len = sizeof(struct sockaddr_in);
++	dst.sin_family = gw.sin_family = mask.sin_family = AF_INET;
++	dst.sin_addr.s_addr = htonl(INADDR_ANY);
++	gw.sin_addr.s_addr = htonl(gw_host);
++	mask.sin_addr.s_addr = htonl(INADDR_ANY);
++	(void)rtrequest(RTM_ADD, (struct sockaddr *)&dst, (struct sockaddr *)&gw,
++	    (struct sockaddr *)&mask, RTF_UP | RTF_GATEWAY | RTF_STATIC, NULL);
++	return 0;
++#else
++	(void)mux_id;
++	(void)addr_host;
++	(void)mask_host;
++	(void)gw_host;
++	return ENOTSUP;
++#endif
++}
++
++int
+ hakios_ipa_set_qmap_mode(enum hakios_qmap_mode mode, bool ul_csum, bool dl_csum)
+ {
+ 	if (mode != HAKIOS_QMAP_MODE_V1 && mode != HAKIOS_QMAP_MODE_V4 &&
+--- a/bsd/sys/hakios_ipa_v55.h
++++ b/bsd/sys/hakios_ipa_v55.h
+@@ -543,6 +543,7 @@
+ int      hakios_ipa_ssr_post_shutdown(void);
+ void     hakios_ipa_ssr_before_powerup(void);
+ int      hakios_ipa_set_pdp_family_state(uint8_t mux_id, uint8_t ip_ver, bool up, uint32_t mtu);
++int      hakios_ipa_set_pdp_ipv4(uint8_t mux_id, uint32_t addr_host, uint32_t mask_host, uint32_t gw_host);
+ int      hakios_ipa_set_qmap_mode(enum hakios_qmap_mode mode, bool ul_csum, bool dl_csum);
+ void     hakios_ipa_get_stats(struct hakios_ipa_stats *out);
+ size_t   hakios_ipa_format_stats(char *buf, size_t cap);

@@ -1,0 +1,15 @@
+--- a/bsd/dev/hakios_nx789j_modem.c
++++ b/bsd/dev/hakios_nx789j_modem.c
+@@ -13371,6 +13371,12 @@
+ 		ctx->smoke_pdp_owned = true;
+ 		m1_ipa_pdp_cb(NULL, 1U, 4U, true, mtu);
+ 		m1_ipa_sync_pdp_state(ctx);
++		{
++			int nrc = hakios_ipa_set_pdp_ipv4(1U, ctx->smoke.v4_ip,
++			    ctx->smoke.v4_mask, ctx->smoke.v4_gw);
++			say("mpss-ipa:  smoke netcfg v4=0x%08x mask=0x%08x gw=0x%08x rc=%d\n",
++			    ctx->smoke.v4_ip, ctx->smoke.v4_mask, ctx->smoke.v4_gw, nrc);
++		}
+ 		mpss_m4_smoke_sync_stats(ctx);
+ 		{
+ 			char sbuf[384];
