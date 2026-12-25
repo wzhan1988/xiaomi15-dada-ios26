@@ -798,3 +798,44 @@ stage poster → oem run（m3-1..m3-5）全部 SUCCESS：
      `docs/baseband/m0_commcenter_re.md` 的双 postponement 守卫、`mk_commcenter_bb.py`
      及 `inject_bb26.c`），并实测 `net_test show` 是否列出 pdp_ip0..3（本轮替换的
      `/redwood/bin/net_test` 为 smoke 版，`show` 无输出）。
+
+### 结论 23：独立 WDS 配置 IPv4 地址/路由成功，并定位 READY 超时与电池温度强相关（v97l9–v97l12，2026-12-25）
+
+1. **内核独立 WDS 联网（v97l9net）**：
+   - 诊断轮确认 CommCenter 只发 WDS `BindMux(0x00a2)` / `SetClientIpFamilyPref(0x004d)`，
+     从不发 `StartNet(0x0020)`；BSP `b00c` 已发 Activated ind（`act=1/1 b00c=5/3`）。
+     参考 K90/UniXNU 结论，不再等 CommCenter，走内核独立 WDS 路径。
+   - 新增 `hakios_ipa_set_pdp_ipv4(mux_id, addr, mask, gw)`（`bsd/dev/hakios_ipa_v55.c` +
+     `bsd/sys/hakios_ipa_v55.h`）：`in_control(SIOCAIFADDR)` 配置 `pdp_ip0` 地址/掩码/
+     对端，`rtrequest(RTM_ADD)` 加默认路由；在 `hakios_nx789j_modem.c` 的 WDS
+     `GET_CUR_SETTINGS` 成功后调用。补丁：`ipa_pdp_ipv4_netcfg.patch`（ipa）与
+     `modem_pdp_netcfg.patch`（modem 净增 6 行）。
+   - 实机日志 `/private/tmp/v97l9net-full.bin`（SHA-256
+     `3056adcee6a7183743a14fcbe75726b6c563b6cba5d894671510c80f6f491e76`）：
+     `mpss-ipa: smoke netcfg v4=0x0a0dfd45 mask=0xffffffff gw=0x0a0dfd45 rc=0`；
+     `net_test: pdp_ip0: ... inet 10.13.253.69 netmask 255.255.255.255`；
+     `net_test: tcp 223.5.5.5 port 80: connected in 0.04 s`、`157 bytes in 0.07 s,
+     the answer begins "HTTP/1.0 404 Not Found"`。证明 IPA/WDS 上下行数据面真实可用。
+2. **自动拨号与去诊断（v97l10–v97l12）**：
+   - 干净重建后多次上机出现 `boot #0 MPSS READY timeout`；先怀疑第 3 次 FNV 全盘扫描
+     拖慢固件加载，已在 `modem_auto_data_fastload.patch` 中把 246 MiB carveout 的
+     2 次全量 FNV 预扫与 228 MiB 装载后 FNV 改为端点 4 KiB 抽检，dtb→modem
+     `PAS_AUTH_AND_RESET` 间隔由 15.3 s 降到 0.5 s；同时在 `D96i` NAS `reg=1/ps=1`
+     时自动置 `mpss_ipa_smoke_req=1`（默认开启，`bb_auto_data=0` 可关）。
+   - 但 v97l12 在加载仅 0.5 s 时仍超时，说明 FNV 不是 READY 超时根因。
+3. **READY 超时根因：设备电池温度 ≥42 °C**：
+   - 对比全部实机日志：成功轮 `dcpu batt=330..380`（33–38 °C）6/6 成功；失败轮
+     `batt=420..450`（42–45 °C）全部超时，且旧的成功 payload 在高温下复测同样超时
+     （`/private/tmp/v97l9net-retest-full.bin`，SHA-256
+     `97d8c63893cb2ba836b23d166d1539b644408c54eaab76528442ee1e32eb7829`）。因此
+     连跑多轮后电池升温到 42 °C 以上会导致 MPSS 不启动/不就绪；后续上机前需先冷却至
+     ≤38 °C。繁忙试机导致的“回归”实为热状态，并非源码删改。
+   - v97l12 产物：内核 `/private/tmp/rebuilt-kernel-v97l12`（19,246,200 B，SHA-256
+     `14a4652c78fa4a7fbf792e02743d11f3679bc246bb979f6080522732fbfccb32`）；payload
+     `poster-v97l12-auto.bin`（232,165,512 B，SHA-256
+     `ad44a6fd28c8e5481bf20b29527b76eb76a3290a6f79a39e9f93175e13350b55`，不含手动
+     smoke 的 root-new11）；高温轮日志 `/private/tmp/v97l12-auto-full.bin`
+     （SHA-256 `057847e36b8f406d5e705d1dab4a42c2e12c7af7973da34f4b43810f27ff0388`）。
+4. **待办**：设备冷却至 ≤38 °C 后复跑 `poster-v97l12-auto.bin` 验证自动拨号
+   (`auto data trigger` → `smoke netcfg rc=0` → `pdp_ip0 inet` → TCP)；随后再接
+   configd/DNS 与状态栏；在此之前不置 device_tested / release_ready / complete。

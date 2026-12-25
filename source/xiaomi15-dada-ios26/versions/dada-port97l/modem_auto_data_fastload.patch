@@ -1,0 +1,80 @@
+--- a/bsd/dev/hakios_nx789j_modem.c
++++ b/bsd/dev/hakios_nx789j_modem.c
+@@ -2088,15 +2088,17 @@
+ 		return false;
+ 	}
+ 	{
+-		uint32_t h_pre = mpss_fnv1a_region(mem_map.va, region_size, bounce, MPSS_L1_STREAM_CHUNK);
++		uint32_t h_zexp = mpss_fnv1a_zeroes(4096U);
++		uint32_t h_head, h_tail;
++
++		/* Zero the full carveout while 100% HLOS-owned (before PAS_MEM_SETUP) so no trailing SSR pages survive */
+ 		io_zero_wcomb(mem_map.va, (size_t)region_size);
+ 		dsb_sy();
+-		uint32_t h_zero = mpss_fnv1a_region(mem_map.va, region_size, bounce, MPSS_L1_STREAM_CHUNK);
+-		uint32_t h_zexp = mpss_fnv1a_zeroes(region_size);
+-		say("mpss-l2:   %s: carveout fnv pre=0x%08x zero=0x%08x expect_zero=0x%08x size=0x%llx%s\n",
+-		    base_name, h_pre, h_zero, h_zexp,
+-		    (unsigned long long)region_size,
+-		    h_zero == h_zexp ? "" : " (ZERO WRITES DID NOT LAND!)");
++		h_head = mpss_fnv1a_region(mem_map.va, 4096U, bounce, 4096U);
++		h_tail = mpss_fnv1a_region(mem_map.va + (vm_offset_t)(region_size - 4096U), 4096U, bounce, 4096U);
++		say("mpss-l2:   %s: carveout zeroed size=0x%llx head=0x%08x tail=0x%08x expect_zero=0x%08x%s\n",
++		    base_name, (unsigned long long)region_size, h_head, h_tail, h_zexp,
++		    (h_head == h_zexp && h_tail == h_zexp) ? "" : " (ZERO WRITES DID NOT LAND!)");
+ 	}
+ 	mpss_iomap_close(&mem_map);
+ 
+@@ -2192,12 +2194,8 @@
+ 		segs_written++;
+ 	}
+ 	dsb_sy();
+-	{
+-		uint32_t h_post = mpss_fnv1a_region(mem_map.va, setup, bounce, MPSS_L1_STREAM_CHUNK);
+-		say("mpss-l2:   %s: carveout fnv post_load(span=0x%llx)=0x%08x segs=%u bytes=%llu\n",
+-		    base_name, (unsigned long long)setup, h_post, segs_written,
+-		    (unsigned long long)bytes_written);
+-	}
++	say("mpss-l2:   %s: load complete(span=0x%llx) segs=%u bytes=%llu\n",
++	    base_name, (unsigned long long)setup, segs_written, (unsigned long long)bytes_written);
+ 	mpss_iomap_close(&mem_map);
+ 	kfree_data(mdt, (vm_size_t)fsize);
+ 	(void)segs_written;
+@@ -11217,6 +11215,8 @@
+     NULL, 0, sysctl_nx789j_mpss_m2, "A", "NX789J SM8750 MPSS M2 SIM/UIM & NAS read-only diagnostics");
+ 
+ static volatile uint32_t mpss_ipa_smoke_req = 0U;
++static uint32_t mpss_ipa_auto_data = 0U;
++static volatile uint32_t mpss_ipa_auto_fired = 0U;
+ static struct mpss_ipa_smoke_info m4_smoke_stats = {
+ 	.state = MPSS_SMOKE_IDLE,
+ 	.dms_op = -1,
+@@ -11317,6 +11317,15 @@
+ 			say("D96i net round=%u reg=%u cs=%u ps=%u rat=%u\n", d->round,
+ 			    (unsigned)net.reg_state, (unsigned)net.cs_attach,
+ 			    (unsigned)net.ps_attach, (unsigned)net.serving_rat);
++			if (mpss_ipa_auto_data != 0U && mpss_ipa_auto_fired == 0U &&
++			    (net.ps_attach == 1U || net.reg_state == 1U) &&
++			    __atomic_load_n(&mpss_ipa_smoke_req, __ATOMIC_ACQUIRE) == 0U) {
++				__atomic_store_n(&mpss_ipa_auto_fired, 1U, __ATOMIC_RELEASE);
++				__atomic_store_n(&mpss_ipa_smoke_req, 1U, __ATOMIC_RELEASE);
++				say("mpss-ipa:  auto data trigger (NAS reg=%u ps=%u round=%u)\n",
++				    (unsigned)net.reg_state, (unsigned)net.ps_attach, d->round);
++				mpss_m1_wake();
++			}
+ 			return;
+ 		}
+ 	}
+@@ -14558,6 +14567,12 @@
+ 	}
+ 	(void)PE_parse_boot_argn("bb_ipa_pm", &bb_ipa_pm, sizeof(bb_ipa_pm));
+ 	(void)PE_parse_boot_argn("bb_ims_quiesce", &bb_ims_quiesce, sizeof(bb_ims_quiesce));
++	{
++		uint32_t auto_data = 1U;
++		(void)PE_parse_boot_argn("bb_auto_data", &auto_data, sizeof(auto_data));
++		mpss_ipa_auto_data = (bb_bridge && ipa_en && auto_data != 0U) ? 1U : 0U;
++		mpss_ipa_auto_fired = 0U;
++	}
+ 
+ 	say("mpss-m1: === START %s MPSS MODE (mode=%u, keep=%u, timeout=%us, ssr_max=%u, dms_poll=%us, bb_uim_prov=%u, bb_dms_online=%u, bb=%u, bb_ipa=%u, bb_ims_q=%u, ZERO LUN5 writes) ===\n",
+ 	    m2_en ? "M1+M2 RESIDENT+UIM/NAS" : "M1 RESIDENT",
