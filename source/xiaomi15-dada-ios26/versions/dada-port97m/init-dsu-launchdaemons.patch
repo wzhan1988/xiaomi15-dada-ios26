@@ -1,5 +1,5 @@
 --- /private/tmp/init-build/init.c.orig	2026-12-27 16:56:56
-+++ base-dada/userland/userland/src/init.c	2026-12-27 16:54:52
++++ base-dada/userland/userland/src/init.c	2026-12-27 17:08:49
 @@ -185,6 +185,29 @@
  		printf("  bindfs /cc on %s, union: %s\n", support, strerror(errno));
  	}
@@ -8,25 +8,25 @@
 +
 +/*
 + * A DSU boot switches to the iOS volume from the phone's storage without flash_root, so its
-+ * LaunchDaemons are the volume's own.  Jobs this image adds for its own hardware (the sensor
-+ * daemon) are kept in LaunchDaemonsAdd in the RAM image; union them over the volume's directory
-+ * so launchd finds both.
++ * LaunchDaemons are the volume's own.  Union this image's list over it, as flash_root binds it:
++ * the same jobs as a boot from this image, the extra ones for this hardware among them (the
++ * sensor daemon), and what only the volume has is still found by name below.
 + */
 +static void
-+overlay_launchdaemons_add(void)
++overlay_launchdaemons(void)
 +{
 +	struct stat st;
 +	int ok;
 +
-+	if (stat(in_image("/LaunchDaemonsAdd"), &st) != 0) {
++	if (stat(in_image("/LaunchDaemons"), &st) != 0) {
 +		return;
 +	}
 +	ok = mount("bindfs", "/System/Library/LaunchDaemons", MNT_RDONLY | MNT_UNION,
-+	    (void *)in_image("/LaunchDaemonsAdd")) == 0;
++	    (void *)in_image("/LaunchDaemons")) == 0;
 +	if (!ok) {
-+		printf("  bindfs LaunchDaemonsAdd on /System/Library/LaunchDaemons, union: %s\n", strerror(errno));
++		printf("  bindfs LaunchDaemons on /System/Library/LaunchDaemons, union: %s\n", strerror(errno));
 +	}
-+	check(ok, "the extra launchd jobs, over the volume's");
++	check(ok, "our launchd jobs, over the iOS volume's");
  }
  
  static void
@@ -34,7 +34,7 @@
  	test_time();
  	if (!flash_root_mode) {
  		overlay_commcenter("/System/Library/Frameworks/CoreTelephony.framework/Support");
-+		overlay_launchdaemons_add();
++		overlay_launchdaemons();
 +	}
 +	/* the sensor daemon runs as the user (501) and keeps its state in /private/var/dada */
 +	if (mkdir("/private/var/dada", 0755) == 0) {
