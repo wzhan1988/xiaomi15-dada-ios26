@@ -1,0 +1,44 @@
+--- /private/tmp/init-build/init.c.orig	2026-12-27 16:56:56
++++ base-dada/userland/userland/src/init.c	2026-12-27 16:54:52
+@@ -185,6 +185,29 @@
+ 		printf("  bindfs /cc on %s, union: %s\n", support, strerror(errno));
+ 	}
+ 	check(ok, "patched CommCenter over the iOS CoreTelephony Support");
++}
++
++/*
++ * A DSU boot switches to the iOS volume from the phone's storage without flash_root, so its
++ * LaunchDaemons are the volume's own.  Jobs this image adds for its own hardware (the sensor
++ * daemon) are kept in LaunchDaemonsAdd in the RAM image; union them over the volume's directory
++ * so launchd finds both.
++ */
++static void
++overlay_launchdaemons_add(void)
++{
++	struct stat st;
++	int ok;
++
++	if (stat(in_image("/LaunchDaemonsAdd"), &st) != 0) {
++		return;
++	}
++	ok = mount("bindfs", "/System/Library/LaunchDaemons", MNT_RDONLY | MNT_UNION,
++	    (void *)in_image("/LaunchDaemonsAdd")) == 0;
++	if (!ok) {
++		printf("  bindfs LaunchDaemonsAdd on /System/Library/LaunchDaemons, union: %s\n", strerror(errno));
++	}
++	check(ok, "the extra launchd jobs, over the volume's");
+ }
+ 
+ static void
+@@ -1651,6 +1674,11 @@
+ 	test_time();
+ 	if (!flash_root_mode) {
+ 		overlay_commcenter("/System/Library/Frameworks/CoreTelephony.framework/Support");
++		overlay_launchdaemons_add();
++	}
++	/* the sensor daemon runs as the user (501) and keeps its state in /private/var/dada */
++	if (mkdir("/private/var/dada", 0755) == 0) {
++		(void)chown("/private/var/dada", 501, 501);
+ 	}
+ 
+ 	printf("\n=== %d checks, %d failed ===\n", checks, failures);
