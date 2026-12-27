@@ -40,3 +40,12 @@
 3. **Jetsam 配置**：在 `/LaunchDaemons/com.apple.jetsamproperties.V53.plist` 的 `Version4.Daemon.Override` 中为 `com.redwood.sensors` 设置：
    - `ActiveHardMemoryLimit = 64`、`InactiveHardMemoryLimit = 64`、`JetsamPriority = 100`。
 4. **首次使用指南针**：如运行在只读内存模式（`var_store=0`），每次重启打开原生指南针后，远离电脑/音箱在空中划 3–5 秒 3D“8”字即可完成硬铁校准并稳定指向真实磁北。
+
+## 本机合入与实测记录（2026-12-27，DSU 启动）
+
+- 内核按 `kernel/dada_imu.py` 合入并重编（19,420,680 字节，SHA-256 `a8cbbf8114afb929e5a413d81cc64b01e9f4cd4bde21ce65bcb5b935c203300b`），宿主重链与 VM 重编复现逐字节一致。
+- Ramdisk 合入 `prebuilt-ramdisk/`，并做两处本机适配后才能由 DSU 启动下的 launchd 拉起：
+  1. `prebuilt-ramdisk/LaunchDaemons/com.redwood.sensors.plist` 与 `userland/com.redwood.sensors.plist` 移除 `UserName=root`（本机 launchd 把 LaunchDaemons 导入 user/501 域，带 `UserName=root` 的作业被静默跳过，日志无任何该作业记录）。
+  2. `init.c` 增加 `overlay_launchdaemons()`：DSU 路径不经过 `flash_root()`，用 bindfs `MNT_UNION` 把 RAM 盘 `/redwood/LaunchDaemons` 叠到卷的 `/System/Library/LaunchDaemons` 上；并创建 `/private/var/dada`（chown 501:501）。补丁见 `init-dsu-launchdaemons.patch`。
+- 实机（`poster-v97m-imu-test4.bin`，`loader_return_after=300`）日志确认：init `38 checks, 0 failed` 且新增检查通过；launchd 在 user/501 域成功拉起 `com.redwood.sensors` → `dada-sensors-service`；13 个 SPU bind rc=0、各虚拟 HID/SPU 服务被 EventSystem 打开、心跳持续（ori=5/4、hdg 变化、cal=0 待划“8”字校准）、DadaSPU newUserClient OK；全程无崩溃/无 `FAILED to create HID service`。
+- 尚未人工在屏幕上交互确认旋转/水平仪/指南针指向；JetsamProperties（64MB）因系统卷无 `com.apple.jetsamproperties.V53.plist` 未配置；未标记 device_tested/release_ready。交付镜像见 `dsu-kit/dada97m-dsu-imu.bin`（说明：`dsu-kit/README-dada97m-dsu-imu.txt`）。
