@@ -6,8 +6,6 @@
 	<string>com.redwood.sensors</string>
 	<key>ProgramArguments</key>
 	<array><string>/redwood/bin/dada-sensors-service</string></array>
-	<key>UserName</key>
-	<string>root</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
