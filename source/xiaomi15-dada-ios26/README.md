@@ -1,8 +1,12 @@
 # 小米 15 · iOS 26 移植
 
+**[协作看板与任务认领](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/1)** · [协作指南和团队名单](CONTRIBUTING.md) · [新建任务或反馈问题](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/new/choose)
+
 小米 15（dada，SM8750），iOS 26.6.2（23G90）。**V97i 仍是开发版本。** 原环境的桥接版已在小米 15 临时启动，主卡就绪，蜂窝网络未注册。
 
 **[从这里开始核对 V97i 源码和启动包](current/README.md)**
+
+[en3f 内核改动、audio21 源码与 Mav25 固件处理](current/en3f-audio21/README.md) · 由 @PdyLZY（SkyLZY-233）提供。
 
 只使用 Apple 系统镜像和基础启动脚本，触摸和 GPU 可能已工作，其他 V97i 改动不会自动合入。首版归档缺少部分内核、文件系统和用户空间源码。新版可从干净 XNU 源码合并补丁，已核对 175 个文件。完整链接、组装 RAM 盘及在新环境启动仍未验证。
 
