@@ -49,3 +49,22 @@
   2. `init.c` 增加 `overlay_launchdaemons()`：DSU 路径不经过 `flash_root()`，用 bindfs `MNT_UNION` 把 RAM 盘 `/redwood/LaunchDaemons` 叠到卷的 `/System/Library/LaunchDaemons` 上；并创建 `/private/var/dada`（chown 501:501）。补丁见 `init-dsu-launchdaemons.patch`。
 - 实机（`poster-v97m-imu-test4.bin`，`loader_return_after=300`）日志确认：init `38 checks, 0 failed` 且新增检查通过；launchd 在 user/501 域成功拉起 `com.redwood.sensors` → `dada-sensors-service`；13 个 SPU bind rc=0、各虚拟 HID/SPU 服务被 EventSystem 打开、心跳持续（ori=5/4、hdg 变化、cal=0 待划“8”字校准）、DadaSPU newUserClient OK；全程无崩溃/无 `FAILED to create HID service`。
 - 尚未人工在屏幕上交互确认旋转/水平仪/指南针指向；JetsamProperties（64MB）因系统卷无 `com.apple.jetsamproperties.V53.plist` 未配置；未标记 device_tested/release_ready。交付镜像见 `dsu-kit/dada97m-dsu-imu.bin`（说明：`dsu-kit/README-dada97m-dsu-imu.txt`）。
+
+## WiFi 稳定性修复与实测（2026-12-27 后续，同一 `dada-port97m` 分支）
+
+连接 WiFi 后日志显示 WPA2 四次握手和连接成功，随后 `dwifi/ath12k: System error detected` → `MHI_CB_EE_RDDM`，固件进入 RDDM 恢复并重启接口，UI WiFi 列表被清空。两处修复均在内核侧：
+
+1. **DMA 空闲链表被覆盖导致内核 data abort（提交 `1cdf0e5`）**
+   - 位置：[hakios_dada_wifi.c](../dada-port97b/hakios_dada_wifi.c) 的 `hp_alloc`/`hp_free`。
+   - 恢复路径把固件仍可能写入的块重新放入空闲链表；下次弹出时把被改写的数据当偏移，`hp_alloc+0x64` 读取 `base_va+0x930b1ffe` 触发 data abort（`pc=0xfffffff0074b9b9c`, `far=0xfffffff4e14d9ffe`, `esr=0x96000006`），随后 panic 停 ADSP，心跳停止 50 s 被 loader 判 hung。
+   - 修复：新增 `hp_link_ok()`，只跟随位于堆内、符合该 class 对齐、`hp.big` class 一致（≥4 KB）或长度头一致（<4 KB）的链接；不合法时丢弃该 class 链表并从 bump 区分配，不再解引用损坏地址；日志统计新增 `overwritten links`。
+   - 验证：修复后内核 `6e4d0dbb…`（19,420,696 B）在 RDDM 恢复期间未再 panic，传感器心跳正常；日志捕获到 `219 overwritten links`。
+2. **旧预编译 ath12k 对象无条件请求 `firmware statistics 37` 触发固件崩溃**
+   - 根因：实际链入 v97m 的旧 `ath12k.o`（含 `gen/src/nw_sta.c`）在连接后第 10 秒心跳、以及空闲时无条件调用 `nw_wifi_htt_stats(37/5/45/15/8)`；每次 `firmware statistics 37 requested: 0` 后数秒内即出现 `System error detected` → RDDM。仓库 `current/wifi/nw_sta.c` 已有 `hakios_dada_wifi_htt_stats()` 保护（默认关闭，命令行 `dadawifi_httstats`）及其他稳定性改动，但此前只重编了 `hakios_dada_wifi.o`，没有重建 `gen/src/nw_sta.o` 和 `ath12k.o`。
+   - 修复/重编：把 `current/wifi/nw_sta.c` 覆盖到 VM 的 `xnu-deps/build/ath12k/gen/src/nw_sta.c`，按 mk-ath12k 相同 clang 参数重编 `nw_sta.o`，再用宿主 `ld64 -r` 重链并应用 `exported.txt` 导出符号，得到 `ath12k.o`（810,432 B；新增未解析符号仅 `hakios_dada_wifi_htt_stats/quiet_diag/tx_pace_ms`，当前内核均已提供）；随后 `xnu-build.sh build` + `apply_imu_v97m.py prepare` + `tools/host-relink-kernel.sh` 重链内核。
+   - 新内核：19,420,816 B，SHA-256 `cafa6afccf9db7d8e3f0523aa02243efb0e0652b292d9020ade25acdad394d39`。
+3. **25 分钟 WiFi 常驻实测（`poster-v97m-imu-wifi2-test.bin`，无 `loader_return_after`，设备留在 DSU）**
+   - 18:17:55 启动，抓取至超时 25 分钟；设备持续 running，未出现 `System error detected` / `MHI_CB_EE_RDDM`（保留窗口内 0 次）。
+   - WiFi 连续在线：末尾 `last second 10 frames 10 beacons`（9–14 帧/秒持续），`rx reo 14039 248293 37841 6286 err 0 push 0 0 0 0 reo0=449`（14039 帧约等于 23–25 分钟 × 10 fps，期间未重置）；传感器心跳持续（`hb ori=5 ... hdg=186 cal=2(pts=96 R=37)`）。
+   - DMA 堆稳定：`DMA 65129 KiB of 75 MB used, 3572 live, 0 out-of-memory, 178 overwritten links`，无 panic、无 OOM。`178 overwritten links` 计数仍需后续排查是否会长期泄漏（当前余量约 10 MB，未耗尽）。
+   - 交付镜像已更新为同实测镜像：`dsu-kit/dada97m-dsu-imu.bin`（246,491,784 B，SHA-256 `c4338804f96230942233ae16c17966847237ac5df0b5c3ad1661b3f2731a47b0`，内核/根盘/897 B cmdline 与本轮实测镜像逐字节一致，无 `loader_return_after`）。

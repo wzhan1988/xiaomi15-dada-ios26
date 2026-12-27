@@ -8,8 +8,8 @@ source/xiaomi15-dada-ios26/versions/dada-port97m 的「自动旋转 + 9 轴原�
 文件信息
 --------
   文件名   dsu-kit/dada97m-dsu-imu.bin
-  大小     246,491,656 字节
-  SHA-256  8a99e6d48448785e32610409b0976d0f1f71a21f1ef5465a641e96cd11f04b19
+  大小     246,491,784 字节
+  SHA-256  c4338804f96230942233ae16c17966847237ac5df0b5c3ad1661b3f2731a47b0
   其余目录约束、启动方式与 dada97i-dsu-poster.bin 相同（全程临时启动）：
     fastboot boot dsu-kit/dada92-usb.img
     fastboot -s xnuloader oem dsu
@@ -18,16 +18,24 @@ source/xiaomi15-dada-ios26/versions/dada-port97m 的「自动旋转 + 9 轴原�
 
 组成
 ----
-  1. 内核：V97i（12377.121.6）合入 IMU 补丁后 VM 增量编译 + 宿主 ld 重链 + strip
-     19,420,680 字节
-     SHA-256 a8cbbf8114afb929e5a413d81cc64b01e9f4cd4bde21ce65bcb5b935c203300b
+  1. 内核：V97i（12377.121.6）+ IMU 补丁 + WiFi 稳定性修复后 VM 编译 + 宿主 ld
+     重链 + strip
+     19,420,816 字节
+     SHA-256 cafa6afccf9db7d8e3f0523aa02243efb0e0652b292d9020ade25acdad394d39
      * 补丁脚本 versions/dada-port97m/kernel/dada_imu.py（本机驱动
        tools/apply_imu_v97m.py，修了 _replace_once 传 bytes 与 adsp 误判两处）。
      * 新增/合入：dada_sensors.c/.h（/dev/annibale-sensors，QMI SNS_CLIENT 400）、
        dada_adsp_fastrpc.c（FastRPC sensorspd/apps_std 监听 + /redwood/sensors/
        配置零配置供给）、DadaSPU.cpp（AppleSPUHIDDevice 虚拟 SPU + FastPath）、
        IORegistryEntry::setRegistryEntryID。
-     * 宿主重链与 VM 重编复现出逐字节相同内核（a8cbbf81…）。
+     * WiFi 修复 1（提交 1cdf0e5）：hakios_dada_wifi.c 的 hp_alloc 增加
+       hp_link_ok 校验（偏移范围、对齐、类/长度头）；损坏的 DMA 空闲链表被
+       丢弃并改走 bump 分配，修复 RDDM 恢复时数据中止 panic（hp_alloc+0x64）。
+     * WiFi 修复 2：用仓库 current/wifi/nw_sta.c（htt 统计请求加
+       hakios_dada_wifi_htt_stats() 保护，默认关闭，另含 5GHz ≤40MHz、
+       发射功率上限 12、帧长 pace、扫描重试等稳定性改动）覆盖重建
+       gen/src/nw_sta.o 与 ath12k.o（810,432 B），解决连接后第 10 秒请求
+       firmware statistics 37 触发固件 System error/RDDM 的问题。
   2. RAM 盘：227,069,952 字节，卷名 com.apple.fairplayd.H2
      SHA-256 046d3c55a03e20cf878f5e064cd0d44766669ca6ccde861cb0c945cf3ae7539c
      * 在 v97l 交付根盘上合入 versions/dada-port97m/prebuilt-ramdisk：
@@ -89,8 +97,28 @@ loader_return_after=300，内核/根盘与交付盘相同，仅 cmdline 多该�
     中不存在该文件（launchd.ios 引用的是 /System/Library/LaunchDaemons 下的
     com.apple.jetsamproperties.NonUI.plist 等，也不存在），本轮未配置；
     守护进程实测工作集很小，未出现 jetsam 击杀。
-  - 交付盘相对实测盘仅少了 cmdline 的 loader_return_after=300，未单独再上机。
+  - 交付盘已更新为 WiFi 修复后的实测镜像（SHA-256 c4338804…，无
+    loader_return_after），并实机验证 WiFi 连接稳定 25 分钟（详见下节）。
+  - 尚未由人工在屏幕上再次确认自动旋转/水平仪/指南针指向。
   - 未把任何 device_tested / release_ready / complete 状态标记为 true。
+
+WiFi 修复复测（2026-12-27 18:17:55 启动，设备留在 DSU，25 分钟抓取）
+--------------------------------------------------------------------
+  镜像：poster-v97m-imu-wifi2-test.bin（SHA-256 c4338804…，与当前交付盘
+        dada97m-dsu-imu.bin 逐字节一致；cmdline 897 字节，无 loader_return_after）
+  结果：
+  - 连接同一 WiFi 后持续在线：末尾每秒 9~14 帧、约 10 beacon；
+    rx reo 14039 248293 37841 6286（14039 帧约 23~25 分钟 @10fps，期间未重置），
+    rx reo0=449（持续增长）。
+  - 全程未再出现 `dwifi/ath12k: System error detected` 或 `MHI_CB_EE_RDDM`
+    （保留日志窗口 0 次），接口不再重启，WiFi 列表不再被清空。
+  - 传感器守护进程心跳持续（hb ori=5/4、hdg 变化、cal=2 pts/R 增长），
+    DadaSPU 正常，内核未 panic。
+  - DMA 堆：used 65,129 KiB / 75 MB，3572 live，0 out-of-memory，
+    178 overwritten links（损坏链接被丢弃，无 OOM；余量约 10 MB，后续仍可
+    优化空闲链表存放位置以彻底避免泄漏）。
+  注：本轮 25 分钟日志仅保留最近 30 帧抓包窗口（约 2 分钟），窗口内无
+      System error/RDDM；rx reo 累计连续未重置支持全程未发生接口复位。
 
 后续复测建议
 ------------
