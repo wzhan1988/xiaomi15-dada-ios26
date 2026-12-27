@@ -2751,7 +2751,7 @@ static struct {
 	vm_offset_t base_va;
 	uint64_t base_pa, size, used, peak;
 	uint32_t free_off[32];          /* per size class: the offset of the first free block, plus one (0 = none) */
-	uint32_t live, fails;
+	uint32_t live, fails, corrupt;
 	uint8_t *big;                   /* per 4 KB page: the size class of a block of 4 KB or more that starts there */
 } hp;
 
@@ -2768,16 +2768,55 @@ hp_class(uint64_t n)
 	return c < 31 ? c : 31;
 }
 
+/*
+ * A freed block keeps the next free offset (+1) in its first four bytes.  The chip's firmware can still write
+ * a ring it was given after the driver frees it (RDDM recovery): follow a link only when it names a block of
+ * this class in this heap; the overwritten image (run wifi22: 0x1edc240b, then 0x930b1ffe) is not one.
+ */
+static int
+hp_link_ok(unsigned c, uint64_t block, uint32_t head)
+{
+	uint64_t off, len;
+
+	if (head == 0) {
+		return 0;
+	}
+	off = (uint64_t)head - 1;
+	if (off >= hp.size || off + block > hp.size) {
+		return 0;
+	}
+	if (block >= 4096) {
+		return hp.big != NULL && ((hp.base_pa + off) & (block - 1)) == 0 && hp.big[off >> 12] == c;
+	}
+	if (off < 8 || (off & 63) != 0) {
+		return 0;
+	}
+	memcpy(&len, (void *)(hp.base_va + off - 8), 8);
+	return len == block;
+}
+
 static void *
 hp_alloc(uint64_t bytes, uint64_t *pa)
 {
 	unsigned c = hp_class(bytes);
 	uint64_t block = 1ull << c, off;
 
-	if (hp.free_off[c] != 0) {
+	if (hp.free_off[c] != 0 && hp_link_ok(c, block, hp.free_off[c])) {
+		uint32_t next;
+
 		off = hp.free_off[c] - 1;
-		memcpy(&hp.free_off[c], (void *)(hp.base_va + off), 4);          /* next free, +1, kept in the block */
+		memcpy(&next, (void *)(hp.base_va + off), 4);          /* next free, +1, kept in the block */
+		if (hp_link_ok(c, block, next)) {
+			hp.free_off[c] = next;
+		} else {
+			hp.free_off[c] = 0;         /* the link was written over: stop following this class's list */
+			hp.corrupt++;
+		}
 	} else {
+		if (hp.free_off[c] != 0) {
+			hp.free_off[c] = 0;         /* the head was written over: the rest of the list is unreachable */
+			hp.corrupt++;
+		}
 		/* aligned as Linux's dma_alloc_coherent is (pages of the block's own order): a block of 4 KB or more to its
 		 * own size, a smaller one to 64 bytes. MHI hands the chip these addresses as they are -- the firmware's
 		 * segments, the BHIe vector table, the rings -- and with 8-byte alignment (the length used to sit right
@@ -3899,8 +3938,8 @@ driver(void)
 			scans_was = nw_wifi_stats.scans;
 		}
 		if (nw_wifi_stats.scans > 0 && (i % 20000) == 19999) {
-			say("ath12k: still up (DMA %u KiB of %llu MB used, %u live, %u out-of-memory)\n",
-			    (uint32_t)(hp.peak >> 10), hp.size >> 20, hp.live, hp.fails);
+			say("ath12k: still up (DMA %u KiB of %llu MB used, %u live, %u out-of-memory, %u overwritten links)\n",
+			    (uint32_t)(hp.peak >> 10), hp.size >> 20, hp.live, hp.fails, hp.corrupt);
 		}
 	}
 }
